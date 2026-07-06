@@ -837,7 +837,6 @@ function videoNeedsConversion(filePath: string): boolean {
 }
 
 const conversionJobs = new Map<string, Promise<string>>()
-let conversionTail: Promise<unknown> = Promise.resolve()
 const backgroundConversionQueue: string[] = []
 const queuedConversions = new Set<string>()
 let backgroundConversionRunning = false
@@ -863,13 +862,17 @@ async function convertVideoForChromium(filePath: string): Promise<string> {
     const child = spawn(getFfmpegPath(), [
       '-y', '-hide_banner', '-loglevel', 'error', '-fflags', '+genpts', '-i', filePath,
       '-map', '0:v:0', '-map', '0:a?', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
-      '-preset', 'slow', '-crf', '12', '-c:a', 'aac', '-b:a', '256k',
+      '-preset', 'medium', '-crf', '12', '-c:a', 'aac', '-b:a', '256k',
       '-movflags', '+faststart', temp,
     ], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] })
     let error = ''
     child.stderr?.on('data', chunk => { error += chunk.toString().slice(-4000) })
     child.on('error', reject)
-    child.on('exit', code => code === 0 ? resolve() : reject(new Error(error || `FFmpeg exited with ${code}`)))
+    const timeout = setTimeout(() => { child.kill(); reject(new Error('视频转换超时')) }, 30 * 60_000)
+    child.on('exit', code => {
+      clearTimeout(timeout)
+      code === 0 ? resolve() : reject(new Error(error || `FFmpeg exited with ${code}`))
+    })
   })
   fs.renameSync(temp, output)
   return output
@@ -878,11 +881,7 @@ async function convertVideoForChromium(filePath: string): Promise<string> {
 function ensureChromiumPlayable(filePath: string): Promise<string> {
   const active = conversionJobs.get(filePath)
   if (active) return active
-  const job = conversionTail
-    .catch(() => {})
-    .then(() => convertVideoForChromium(filePath))
-    .finally(() => conversionJobs.delete(filePath))
-  conversionTail = job
+  const job = convertVideoForChromium(filePath).finally(() => conversionJobs.delete(filePath))
   conversionJobs.set(filePath, job)
   return job
 }
@@ -908,7 +907,10 @@ async function runBackgroundConversions(): Promise<void> {
 }
 
 function queueBackgroundConversions(files: string[]): void {
-  for (const file of files) {
+  const smallestFirst = [...files].sort((a, b) => {
+    try { return fs.statSync(a).size - fs.statSync(b).size } catch { return 0 }
+  })
+  for (const file of smallestFirst) {
     if (!videoNeedsConversion(file) || queuedConversions.has(file) || conversionJobs.has(file)) continue
     queuedConversions.add(file)
     backgroundConversionQueue.push(file)

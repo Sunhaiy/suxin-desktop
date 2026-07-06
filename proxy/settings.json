@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "enabled": false,
+  "takeover": "tun",
+  "routeMode": "global",
+  "selectedNodeId": "b12e11bcb81d6dca",
+  "mixedPort": 2080,
+  "apiPort": 2090,
+  "lanDirect": true,
+  "strictRoute": true,
+  "autoStart": false,
+  "builtinRuleSets": []
+}

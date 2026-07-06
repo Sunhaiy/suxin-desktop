@@ -1,0 +1,116 @@
+{
+  "log": {
+    "level": "info",
+    "timestamp": true,
+    "output": "C:\\Users\\SUNHIY\\Desktop\\xplayer\\proxy\\logs\\sing-box.log"
+  },
+  "dns": {
+    "servers": [
+      {
+        "type": "udp",
+        "tag": "dns-direct",
+        "server": "223.5.5.5"
+      },
+      {
+        "type": "https",
+        "tag": "dns-proxy",
+        "server": "1.1.1.1",
+        "server_port": 443,
+        "detour": "proxy"
+      }
+    ],
+    "rules": [
+      {
+        "domain_suffix": [
+          ".cn"
+        ],
+        "action": "route",
+        "server": "dns-direct"
+      }
+    ],
+    "final": "dns-proxy",
+    "strategy": "prefer_ipv4"
+  },
+  "inbounds": [
+    {
+      "type": "mixed",
+      "tag": "mixed-in",
+      "listen": "127.0.0.1",
+      "listen_port": 2080
+    },
+    {
+      "type": "tun",
+      "tag": "tun-in",
+      "interface_name": "SuXin-TUN",
+      "address": [
+        "172.19.0.1/30"
+      ],
+      "auto_route": true,
+      "strict_route": true,
+      "stack": "mixed",
+      "mtu": 9000
+    }
+  ],
+  "outbounds": [
+    {
+      "type": "hysteria2",
+      "tag": "node-81749d3f69da3004",
+      "server": "212.103.62.228",
+      "server_port": 5401,
+      "password": "hy2_d60bac4b1bc7cfae6ef02e25",
+      "tls": {
+        "enabled": true,
+        "server_name": "212.103.62.228",
+        "insecure": true
+      }
+    },
+    {
+      "type": "selector",
+      "tag": "proxy",
+      "outbounds": [
+        "node-81749d3f69da3004"
+      ],
+      "default": "node-81749d3f69da3004",
+      "interrupt_exist_connections": true
+    },
+    {
+      "type": "direct",
+      "tag": "direct"
+    }
+  ],
+  "route": {
+    "rules": [
+      {
+        "inbound": [
+          "tun-in"
+        ],
+        "action": "sniff"
+      },
+      {
+        "protocol": "dns",
+        "action": "hijack-dns"
+      },
+      {
+        "ip_is_private": true,
+        "action": "route",
+        "outbound": "direct"
+      }
+    ],
+    "rule_set": [],
+    "final": "proxy",
+    "auto_detect_interface": true,
+    "default_domain_resolver": "dns-direct"
+  },
+  "experimental": {
+    "cache_file": {
+      "enabled": true,
+      "path": "cache/cache.db",
+      "store_fakeip": true
+    },
+    "clash_api": {
+      "external_controller": "127.0.0.1:2090",
+      "secret": "48b84976c44f7fb3d01eecc36548786f3f18b0d1902e4004",
+      "default_mode": "Rule"
+    }
+  }
+}

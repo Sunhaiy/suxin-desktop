@@ -1,0 +1,17 @@
+{
+  "version": "2026-07-05",
+  "files": {
+    "geoip-cn.srs": "bdaeb6430a16b6f61777c94ec9dff0867f06c672bb443bce751d29aecbe2fc07",
+    "geosite-apple.srs": "bd359681ddb0327a8e6be7e1c23c116e1f02279e7a75f079fd104ee5c45ebcc2",
+    "geosite-category-ads-all.srs": "0e8e5a818e516c7fdffb585d3066129bbbc7759fe80f414055694ce8392e83c8",
+    "geosite-category-ai-chat-not-cn.srs": "d0329b8d984c279f53af7ceb285847b9fda6d555a294877a3d1b7b3c5ab0539e",
+    "geosite-geolocation-cn.srs": "2ff5bc5e30fba00cd6fe3b2813f762a739f810e6344c353f9ad6e5e1ece1e7e2",
+    "geosite-gfw.srs": "ab0764019da2ab079678e453e5bb2547a0b7a849ecc614e338dce9bb433d29cf",
+    "geosite-github.srs": "cad6f6d530b70c249974203fac77cce3a7cd8ce486f9a86f36fef72558dccfd9",
+    "geosite-microsoft.srs": "9d0af611feff2009055ae9050de3e9033d36fe661819a1249882baf59e0e8a18",
+    "geosite-netflix.srs": "e663d33cdce888830c0095e28bb88141d5c0980b5715912f3779a5074b36a19d",
+    "geosite-steam.srs": "4989a4b8f31ce45609bd86397fcb863fff203215149d8da33206ea04fa44d59a",
+    "geosite-telegram.srs": "924584651fb89cc9b8bc1d88836b922f6631bcc57997e85bd670efee7be406fe",
+    "geosite-youtube.srs": "8817814137ae7174f378ad9b2dd67222cdb281017b0bb4117df6b9be46f1761e"
+  }
+}

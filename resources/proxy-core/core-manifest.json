@@ -1,0 +1,8 @@
+{
+  "version": "1.13.12",
+  "files": {
+    "sing-box.exe": "64b1dfaed6fa758295233fd0bec8b32cf2115f29773adbf38e0f026c3c7986f2",
+    "libcronet.dll": "c7434cfa93c3041321dd19111c4de6c52b8a9531a65661ba45425d3c51ec69e2",
+    "LICENSE": "650d5e3b99a446fb38e820fa87a49562e0c79eab868fff58618ac487a58e554c"
+  }
+}

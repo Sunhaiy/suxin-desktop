@@ -1,4 +1,4 @@
-import { app, BrowserWindow, session, protocol, net, powerMonitor } from 'electron'
+import { app, BrowserWindow, session, protocol, net, powerMonitor, globalShortcut, screen } from 'electron'
 import { join } from 'path'
 import { networkInterfaces } from 'os'
 
@@ -24,6 +24,9 @@ import { initializeTracking, recordSystemEvent, setupActivityIPC, flushAndStop }
 import { startNavServer, setupNavIPC } from './modules/navServer'
 import { setupWallpaperEngineIPC, shutdownWallpaperEngine } from './modules/wallpaperEngine'
 import { setupLocalWallpaperIPC } from './modules/localWallpaper'
+import { setupQuickPanelIPC } from './modules/quickPanel'
+import { startWindowsHotkeyFallback, stopWindowsHotkeyFallback } from './modules/windowsHotkey'
+import { initializeProxy, setupProxyIPC, shutdownProxy } from './modules/proxy'
 
 // local-img:// 协议必须在 app ready 前注册
 protocol.registerSchemesAsPrivileged([
@@ -38,7 +41,10 @@ app.commandLine.appendSwitch('enable-features', 'HardwareMediaKeyHandling,MediaS
 app.commandLine.appendSwitch('proxy-bypass-list', '<local>;127.0.0.1;::1;192.168.0.0/16;10.0.0.0/8')
 
 let mainWindow: BrowserWindow | null = null
+let quickWindow: BrowserWindow | null = null
 let isQuitting = false
+let lastQuickToggleAt = 0
+let shutdownInProgress = false
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
 
 if (!hasSingleInstanceLock) app.quit()
@@ -141,8 +147,72 @@ function createWindow(showOnReady = true): void {
   }
 }
 
+function createQuickWindow(): void {
+  quickWindow = new BrowserWindow({
+    width: 700, height: 520,
+    frame: false, resizable: false, show: false,
+    skipTaskbar: true, alwaysOnTop: true,
+    backgroundColor: '#171717',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      contextIsolation: true, nodeIntegration: false, sandbox: false,
+      backgroundThrottling: false,
+    },
+  })
+  quickWindow.setAlwaysOnTop(true, 'screen-saver')
+  quickWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  quickWindow.setFullScreenable(false)
+  quickWindow.on('blur', () => {
+    // Games may immediately reclaim focus after show(); do not mistake that for
+    // a deliberate click-away and hide the panel before it is even visible.
+    setTimeout(() => {
+      if (quickWindow?.isVisible() && Date.now() - lastQuickToggleAt > 800) quickWindow.hide()
+    }, 150)
+  })
+  quickWindow.on('closed', () => { quickWindow = null })
+
+  if (process.env['ELECTRON_RENDERER_URL']) {
+    const base = process.env['ELECTRON_RENDERER_URL'].replace('localhost', getLanIP()).replace(/\/$/, '')
+    quickWindow.loadURL(`${base}/#/quick`)
+  } else {
+    quickWindow.loadFile(join(__dirname, '../renderer/index.html'), { hash: '/quick' })
+  }
+}
+
+function toggleQuickWindow(): void {
+  const now = Date.now()
+  // globalShortcut and the Windows key-state fallback may report the same press.
+  if (now - lastQuickToggleAt < 250) return
+  lastQuickToggleAt = now
+  if (!quickWindow || quickWindow.isDestroyed()) createQuickWindow()
+  if (!quickWindow) return
+  if (quickWindow.isVisible()) {
+    quickWindow.setAlwaysOnTop(false)
+    quickWindow.setAlwaysOnTop(true, 'screen-saver')
+    quickWindow.moveTop()
+    quickWindow.focus()
+    return
+  }
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint())
+  const { x, y, width, height } = display.workArea
+  const [windowWidth, windowHeight] = quickWindow.getSize()
+  quickWindow.setPosition(
+    Math.round(x + (width - windowWidth) / 2),
+    Math.round(y + Math.max(36, (height - windowHeight) * 0.22)),
+  )
+  // Reassert the native topmost band when a borderless game owns the foreground.
+  quickWindow.setAlwaysOnTop(false)
+  quickWindow.setAlwaysOnTop(true, 'screen-saver')
+  quickWindow.moveTop()
+  quickWindow.show()
+  quickWindow.moveTop()
+  quickWindow.focus()
+  quickWindow.webContents.send('quick:focus')
+}
+
 if (hasSingleInstanceLock) app.whenReady().then(async () => {
-  await syncSystemProxy()   // 先同步代理，再创建窗口
+  await initializeProxy()
+  await syncSystemProxy()   // 恢复遗留代理后同步当前 WinINET 设置
 
   // 本地图片协议处理
   protocol.handle('local-img', (request) => {
@@ -161,9 +231,11 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
   setupSessionHeaders()
   const openedAtLogin = app.getLoginItemSettings().wasOpenedAtLogin
   createWindow(!openedAtLogin)
+  createQuickWindow()
   if (mainWindow) setupTray(mainWindow, () => { isQuitting = true })
   setupAutoLaunch()
   setupIPC(mainWindow!)
+  setupProxyIPC()
   setupMusicIPC()
   setupActivityIPC()
   initializeTracking()
@@ -175,8 +247,22 @@ if (hasSingleInstanceLock) app.whenReady().then(async () => {
   startNavServer()
   setupWallpaperEngineIPC()
   setupLocalWallpaperIPC()
+  setupQuickPanelIPC(() => quickWindow?.hide())
+  const shortcutRegistered = globalShortcut.register('CommandOrControl+Space', toggleQuickWindow)
+  if (!shortcutRegistered) console.error('[quickPanel] Ctrl+Space registration failed')
+  startWindowsHotkeyFallback(toggleQuickWindow)
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(true) })
 })
 
 app.on('window-all-closed', () => { /* 留在托盘 */ })
-app.on('before-quit', () => { isQuitting = true; flushAndStop(); shutdownWallpaperEngine() })
+app.on('before-quit', event => {
+  if (shutdownInProgress) return
+  event.preventDefault()
+  shutdownInProgress = true
+  isQuitting = true
+  stopWindowsHotkeyFallback()
+  flushAndStop()
+  shutdownWallpaperEngine()
+  void shutdownProxy().finally(() => app.quit())
+})
+app.on('will-quit', () => globalShortcut.unregisterAll())

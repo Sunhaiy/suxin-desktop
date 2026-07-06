@@ -153,6 +153,8 @@ export default function Settings() {
                   ? <><Check size={12} className="text-accent" /><span className="text-accent">已复制</span></>
                   : <><Copy size={12} className="text-secondary" /><span className="text-secondary">复制</span></>}
               </button>
+              <button onClick={() => window.electron.invoke('nav:openUrl')}
+                className="rounded px-2 py-1 text-tiny text-accent transition-colors hover:bg-primaryDark">打开</button>
             </div>
           </SettingRow>
 

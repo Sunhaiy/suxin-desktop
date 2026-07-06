@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from 'react-router-dom'
+import { Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { useEffect } from 'react'
 import TitleBar from './components/Layout/TitleBar'
 import Sidebar from './components/Layout/Sidebar'
@@ -10,8 +10,12 @@ import Settings from './pages/Settings'
 import ActivityLog from './pages/ActivityLog'
 import Wallpaper from './pages/Wallpaper'
 import { usePlayerStore } from './store/player'
+import QuickPanel from './pages/QuickPanel'
+import Memos from './pages/Memos'
+import ProxyPage from './pages/Proxy'
 
 export default function App() {
+  const location = useLocation()
   const { currentTrack, showLyrics, setLyrics } = usePlayerStore()
 
   useEffect(() => {
@@ -24,6 +28,8 @@ export default function App() {
       setLyrics(lines)
     })
   }, [currentTrack?.id, currentTrack?.lyricPath, setLyrics])
+
+  if (location.pathname === '/quick') return <QuickPanel />
 
   return (
     <div className="flex h-screen flex-col overflow-hidden bg-primary">
@@ -38,7 +44,9 @@ export default function App() {
               <Route path="/" element={<Navigate to="/music" replace />} />
               <Route path="/music" element={<Music />} />
               <Route path="/activity"   element={<ActivityLog />} />
+              <Route path="/memos" element={<Memos />} />
               <Route path="/wallpaper" element={<Wallpaper />} />
+              <Route path="/proxy" element={<ProxyPage />} />
               <Route path="/settings" element={<Settings />} />
             </Routes>
           </div>

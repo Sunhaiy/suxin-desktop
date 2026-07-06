@@ -291,7 +291,12 @@ setInterval(tick, 1000)
 // ── Port config ─────────────────────────────────────────────────────────────
 
 function getConfigPath(): string {
-  return path.join(getDataBase(), 'nav-config.json')
+  const config = path.join(app.getPath('userData'), 'nav-config.json')
+  const legacy = path.join(getDataBase(), 'nav-config.json')
+  if (!fs.existsSync(config) && config !== legacy && fs.existsSync(legacy)) {
+    try { fs.copyFileSync(legacy, config) } catch {}
+  }
+  return config
 }
 
 function loadConfig(): { port: number; folder?: string } {
@@ -340,22 +345,29 @@ function createHandler(navDir: string) {
   }
 }
 
-function doListen(port: number): void {
+function doListen(port: number, attempt = 0): Promise<number> {
   const navDir   = getNavDir()
   const htmlPath = path.join(navDir, 'index.html')
   if (!fs.existsSync(htmlPath)) fs.writeFileSync(htmlPath, EXAMPLE_HTML, 'utf8')
 
-  server = http.createServer(createHandler(navDir))
-  server.on('error', (err: NodeJS.ErrnoException) => {
-    if (err.code === 'EADDRINUSE') {
-      console.warn(`[navServer] port ${port} already in use — skipping`)
-    } else {
-      console.error('[navServer]', err.message)
-    }
-  })
-  server.listen(port, '127.0.0.1', () => {
-    currentPort = port
-    console.log(`[navServer] http://localhost:${port}  (files: ${navDir})`)
+  return new Promise((resolve, reject) => {
+    const nextServer = http.createServer(createHandler(navDir))
+    server = nextServer
+    nextServer.once('error', (err: NodeJS.ErrnoException) => {
+      if (server === nextServer) server = null
+      if (err.code === 'EADDRINUSE' && attempt < 20) {
+        console.warn(`[navServer] port ${port} in use, trying ${port + 1}`)
+        void doListen(port + 1, attempt + 1).then(resolve, reject)
+      } else {
+        reject(err)
+      }
+    })
+    nextServer.listen(port, '127.0.0.1', () => {
+      currentPort = port
+      saveConfig({ port })
+      console.log(`[navServer] http://127.0.0.1:${port}  (files: ${navDir})`)
+      resolve(port)
+    })
   })
 }
 
@@ -363,7 +375,7 @@ export function startNavServer(): void {
   const config = loadConfig()
   currentPort = config.port
   currentNavDir = config.folder && fs.existsSync(config.folder) ? path.resolve(config.folder) : ''
-  doListen(currentPort)
+  void doListen(currentPort).catch(error => console.error('[navServer]', error))
 }
 
 export function stopNavServer(): void {
@@ -372,12 +384,12 @@ export function stopNavServer(): void {
 }
 
 export function getNavUrl(): string {
-  return `http://localhost:${currentPort}`
+  return `http://127.0.0.1:${currentPort}`
 }
 
 function changePort(newPort: number): Promise<string> {
-  return new Promise(resolve => {
-    const restart = () => { doListen(newPort); resolve(getNavUrl()) }
+  return new Promise((resolve, reject) => {
+    const restart = () => { void doListen(newPort).then(() => resolve(getNavUrl()), reject) }
     if (server) {
       server.close(() => { server = null; restart() })
     } else {
@@ -389,8 +401,8 @@ function changePort(newPort: number): Promise<string> {
 function changeDirectory(folder: string): Promise<string> {
   currentNavDir = path.resolve(folder)
   saveConfig({ folder: currentNavDir })
-  return new Promise(resolve => {
-    const restart = () => { doListen(currentPort); resolve(currentNavDir) }
+  return new Promise((resolve, reject) => {
+    const restart = () => { void doListen(currentPort).then(() => resolve(currentNavDir), reject) }
     if (server) server.close(() => { server = null; restart() })
     else restart()
   })
@@ -400,6 +412,10 @@ function changeDirectory(folder: string): Promise<string> {
 
 export function setupNavIPC(): void {
   ipcMain.handle('nav:getUrl',  () => getNavUrl())
+  ipcMain.handle('nav:openUrl', () => {
+    if (!server?.listening) throw new Error('本地服务尚未启动')
+    return shell.openExternal(getNavUrl())
+  })
   ipcMain.handle('nav:getPort', () => currentPort)
   ipcMain.handle('nav:getDir', () => getNavDir())
   ipcMain.handle('nav:setPort', async (_e, port: number) => {

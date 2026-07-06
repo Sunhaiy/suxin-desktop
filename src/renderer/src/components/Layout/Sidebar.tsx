@@ -1,10 +1,12 @@
 import { NavLink } from 'react-router-dom'
-import { Music2, Activity, Monitor, Settings } from 'lucide-react'
+import { Music2, Activity, Monitor, Settings, MessageSquareText, Network } from 'lucide-react'
 
 const topNav = [
   { to: '/music',     Icon: Music2,    label: '音乐' },
   { to: '/activity',  Icon: Activity,  label: '活动日志' },
+  { to: '/memos',     Icon: MessageSquareText, label: '备忘' },
   { to: '/wallpaper', Icon: Monitor,   label: '壁纸' },
+  { to: '/proxy',     Icon: Network,   label: '网络代理' },
 ]
 
 const bottomNav = [
