@@ -47,6 +47,12 @@ let lastQuickToggleAt = 0
 let shutdownInProgress = false
 const hasSingleInstanceLock = app.requestSingleInstanceLock()
 
+function getAppIconPath(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'resources', 'icon.ico')
+    : join(app.getAppPath(), 'resources', 'icon.ico')
+}
+
 if (!hasSingleInstanceLock) app.quit()
 
 app.on('second-instance', () => {
@@ -124,6 +130,7 @@ function createWindow(showOnReady = true): void {
     frame: false,
     backgroundColor: '#181818',
     show: false,
+    icon: getAppIconPath(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -153,6 +160,7 @@ function createQuickWindow(): void {
     frame: false, resizable: false, show: false,
     skipTaskbar: true, alwaysOnTop: true,
     backgroundColor: '#171717',
+    icon: getAppIconPath(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true, nodeIntegration: false, sandbox: false,

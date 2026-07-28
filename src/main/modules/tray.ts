@@ -17,7 +17,10 @@ export function setupTray(window: BrowserWindow, onQuit: () => void): void {
   let icon: Electron.NativeImage
 
   try {
-    icon = nativeImage.createFromPath(join(process.resourcesPath, 'resources/tray.png'))
+    const iconPath = app.isPackaged
+      ? join(process.resourcesPath, 'resources', 'tray.png')
+      : join(app.getAppPath(), 'resources', 'tray.png')
+    icon = nativeImage.createFromPath(iconPath)
     if (icon.isEmpty()) throw new Error('empty')
   } catch {
     icon = nativeImage.createFromDataURL(

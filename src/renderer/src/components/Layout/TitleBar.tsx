@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Minus, Square, X } from 'lucide-react'
+import logoUrl from '../../assets/logo.png'
 
 export default function TitleBar() {
   const [maximized, setMaximized] = useState(false)
@@ -13,7 +14,7 @@ export default function TitleBar() {
     <div className="drag-region flex h-9 w-full items-center justify-between bg-primary border-b border-dividerLight flex-shrink-0">
       {/* 左侧：应用名 */}
       <div className="flex items-center gap-2 px-4">
-        <span className="ms-icon text-accent">music_note</span>
+        <img src={logoUrl} alt="" className="h-5 w-5 rounded object-cover shadow-sm" />
         <span className="text-tiny font-semibold text-secondaryDark tracking-wide">SuXin Desktop</span>
       </div>
 

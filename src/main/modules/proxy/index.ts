@@ -1,5 +1,6 @@
-import { dialog, ipcMain } from 'electron'
+import { ipcMain } from 'electron'
 import { addManual, addSubscription, cancelCoreDownload, downloadCore, getConnections, getLogs, getSnapshot, openProxyDir, refreshSubscription, removeNode, removeSubscription, replaceRules, selectNode, startProxy, stopProxy, testNode, updateSettings, updateSubscription } from './manager'
+import { listRunningApplications } from './runningApplications'
 import type { ProxyRule, ProxySettings } from './types'
 
 export function setupProxyIPC(): void {
@@ -21,10 +22,7 @@ export function setupProxyIPC(): void {
   ipcMain.handle('proxy:getLogs', () => getLogs())
   ipcMain.handle('proxy:getConnections', () => getConnections())
   ipcMain.handle('proxy:openDir', () => openProxyDir())
-  ipcMain.handle('proxy:pickExecutable', async () => {
-    const result = await dialog.showOpenDialog({ title: '选择需要分流的应用', properties: ['openFile'], filters: [{ name: 'Windows 应用', extensions: ['exe'] }] })
-    return result.canceled ? null : result.filePaths[0]
-  })
+  ipcMain.handle('proxy:listRunningApplications', () => listRunningApplications())
 }
 
 export { initializeProxy, shutdownProxy } from './manager'

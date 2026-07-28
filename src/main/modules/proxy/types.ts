@@ -40,6 +40,14 @@ export interface ProxyRule {
   action: ProxyRuleAction
 }
 
+export interface RunningApplication {
+  pid: number
+  name: string
+  displayName: string
+  path: string
+  title?: string
+}
+
 export interface ProxySettings {
   version: 1
   enabled: boolean
