@@ -91,6 +91,17 @@ async function waitForApi(timeout = 30_000): Promise<boolean> {
   return false
 }
 
+async function measureNodeDelay(id: string, settings: ProxySettings, timeout = 8000): Promise<number> {
+  const url = `http://127.0.0.1:${settings.apiPort}/proxies/${encodeURIComponent(`node-${id}`)}/delay?timeout=${timeout}&url=${encodeURIComponent('https://www.gstatic.com/generate_204')}`
+  let response: Response
+  try { response = await net.fetch(url, { headers: { Authorization: `Bearer ${apiSecret}` } }) }
+  catch { throw new Error('节点连接失败：代理核心无法完成连通性检测') }
+  if (!response.ok) throw new Error('节点连接失败：服务器无响应或当前网络不支持该节点')
+  const delay = Number((await response.json() as { delay?: number }).delay)
+  if (!Number.isFinite(delay) || delay <= 0) throw new Error('节点连接失败：没有收到有效响应')
+  return delay
+}
+
 function quotePs(value: string): string { return `'${value.replace(/'/g, "''")}'` }
 
 async function spawnElevated(): Promise<void> {
@@ -185,9 +196,12 @@ export async function startProxy(): Promise<ProxySnapshot> {
       }).join(' | ').replace(/hysteria2:\/\/[^\s|]+/gi, 'hysteria2://••••')
       throw new Error(diagnostic ? `代理核心启动失败：${diagnostic}` : '代理核心启动超时，请查看日志')
     }
+    setState({ message: '正在检测节点连通性…' })
+    const delay = await measureNodeDelay(settings.selectedNodeId, settings)
     if (settings.takeover === 'system') await enableSystemProxy(settings.mixedPort)
     settings.enabled = true; saveSettings(settings)
-    setState({ phase: 'running', running: true, message: '代理运行中', startedAt: Date.now(), activeNodeId: settings.selectedNodeId, takeover: settings.takeover })
+    const message = settings.takeover === 'none' ? `节点可用 · ${delay} ms（仅本地端口）` : `代理运行中 · ${delay} ms`
+    setState({ phase: 'running', running: true, message, startedAt: Date.now(), activeNodeId: settings.selectedNodeId, takeover: settings.takeover })
     startHealthMonitor()
     return publicSnapshot()
   } catch (error) {
@@ -439,11 +453,7 @@ export async function selectNode(id: string): Promise<ProxySnapshot> {
 
 export async function testNode(id: string): Promise<number> {
   if (!state.running) throw new Error('请先启动代理')
-  const settings = loadSettings()
-  const url = `http://127.0.0.1:${settings.apiPort}/proxies/${encodeURIComponent(`node-${id}`)}/delay?timeout=8000&url=${encodeURIComponent('https://www.gstatic.com/generate_204')}`
-  const response = await net.fetch(url, { headers: { Authorization: `Bearer ${apiSecret}` } })
-  if (!response.ok) throw new Error('节点测试失败')
-  return Number((await response.json() as { delay?: number }).delay) || -1
+  return await measureNodeDelay(id, loadSettings())
 }
 
 function clashMode(value: ProxySettings['routeMode']): string {

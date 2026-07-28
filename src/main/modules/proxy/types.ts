@@ -46,6 +46,7 @@ export interface RunningApplication {
   displayName: string
   path: string
   title?: string
+  icon?: string
 }
 
 export interface ProxySettings {

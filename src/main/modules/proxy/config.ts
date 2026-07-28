@@ -62,10 +62,6 @@ export function buildConfig(settings: ProxySettings, nodes: ProxyNode[], rules: 
     routeRules.push({ inbound: ['tun-in'], action: 'sniff' }, { protocol: 'dns', action: 'hijack-dns' })
   }
   routeRules.push({ ip_is_private: true, action: 'route', outbound: 'direct' })
-  routeRules.push(
-    { clash_mode: 'Global', action: 'route', outbound: 'proxy' },
-    { clash_mode: 'Direct', action: 'route', outbound: 'direct' },
-  )
   dnsRules.push(
     { clash_mode: 'Global', action: 'route', server: 'dns-proxy' },
     { clash_mode: 'Direct', action: 'route', server: 'dns-direct' },
@@ -93,6 +89,8 @@ export function buildConfig(settings: ProxySettings, nodes: ProxyNode[], rules: 
   addLocal('geoip-cn', 'geoip-cn.srs')
   addLocal('geosite-gfw', 'geosite-gfw.srs')
   routeRules.push(
+    { clash_mode: 'Global', action: 'route', outbound: 'proxy' },
+    { clash_mode: 'Direct', action: 'route', outbound: 'direct' },
     { clash_mode: 'Whitelist', rule_set: ['geosite-geolocation-cn', 'geoip-cn'], action: 'route', outbound: 'direct' },
     { clash_mode: 'Blacklist', rule_set: ['geosite-gfw'], action: 'route', outbound: 'proxy' },
     { clash_mode: 'Whitelist', action: 'route', outbound: 'proxy' },

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Activity, AppWindow, ArrowDown, ArrowUp, Check, ChevronDown, Download, FolderOpen, Gauge, Globe2, Link2, Network, Plus, Power, RefreshCw, Search, Server, Shield, Trash2, X } from 'lucide-react'
+import { Activity, AppWindow, Check, ChevronDown, Download, FolderOpen, Gauge, Globe2, Link2, Network, Plus, Power, RefreshCw, Search, Server, Shield, Trash2, X } from 'lucide-react'
 import { useToastStore } from '../store/toast'
 
 type Takeover = 'none' | 'system' | 'tun'
@@ -13,26 +13,13 @@ interface Settings { version: 1; enabled: boolean; takeover: Takeover; routeMode
 interface RuntimeState { phase: string; running: boolean; message: string; coreInstalled: boolean; coreVersion?: string; activeNodeId?: string; takeover: Takeover; startedAt?: number; progress?: number }
 interface Snapshot { settings: Settings; nodes: Node[]; subscriptions: Subscription[]; rules: Rule[]; state: RuntimeState; dataDir: string }
 interface Connection { id?: string; upload?: number; download?: number; metadata?: { host?: string; destinationIP?: string; destinationPort?: string; process?: string; processPath?: string; network?: string; type?: string }; chains?: string[] }
-interface RunningApplication { pid: number; name: string; displayName: string; path: string; title?: string }
+interface RunningApplication { pid: number; name: string; displayName: string; path: string; title?: string; icon?: string }
 type Tab = 'nodes' | 'rules' | 'connections' | 'logs' | 'settings'
 type ImportKind = 'subscription' | 'uri'
 
 const tabs: Array<{ id: Tab; label: string }> = [
   { id: 'nodes', label: '节点' }, { id: 'rules', label: '分流规则' },
   { id: 'connections', label: '实时连接' }, { id: 'logs', label: '日志' }, { id: 'settings', label: '设置' },
-]
-const ruleLabels: Record<RuleType, string> = { process_name: '应用进程名', process_path: '应用路径', domain: '完整域名', domain_suffix: '域名后缀', domain_keyword: '域名关键词', ip_cidr: 'IP / CIDR', port: '目标端口', protocol: '协议', rule_set: '远程规则集' }
-const actionLabels: Record<RuleAction, string> = { proxy: '代理', direct: '直连', block: '拒绝' }
-const builtinRuleSets = [
-  { id: 'ads', name: '广告拦截', description: '常见广告与追踪域名', action: '拒绝' },
-  { id: 'ai', name: 'AI 服务', description: 'OpenAI、Claude、Gemini 等', action: '代理' },
-  { id: 'github', name: 'GitHub', description: '代码、Release与Copilot', action: '代理' },
-  { id: 'steam', name: 'Steam', description: '商店与社区服务', action: '代理' },
-  { id: 'microsoft', name: 'Microsoft', description: '微软海外服务', action: '代理' },
-  { id: 'apple', name: 'Apple', description: 'Apple 海外服务', action: '代理' },
-  { id: 'telegram', name: 'Telegram', description: 'Telegram域名与服务', action: '代理' },
-  { id: 'youtube', name: 'YouTube', description: 'YouTube视频服务', action: '代理' },
-  { id: 'netflix', name: 'Netflix', description: 'Netflix流媒体', action: '代理' },
 ]
 
 function bytes(value = 0): string {
@@ -59,13 +46,10 @@ export default function ProxyPage() {
   const [delays, setDelays] = useState<Record<string, number>>({})
   const [logs, setLogs] = useState<string[]>([])
   const [connections, setConnections] = useState<Connection[]>([])
-  const [ruleType, setRuleType] = useState<RuleType>('process_path')
-  const [ruleValue, setRuleValue] = useState('')
-  const [ruleAction, setRuleAction] = useState<RuleAction>('proxy')
-  const [programOpen, setProgramOpen] = useState(false)
   const [programs, setPrograms] = useState<RunningApplication[]>([])
   const [programQuery, setProgramQuery] = useState('')
   const [programsBusy, setProgramsBusy] = useState(false)
+  const [selectedPrograms, setSelectedPrograms] = useState<Set<string>>(() => new Set())
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
   const toast = useToastStore()
 
@@ -82,11 +66,6 @@ export default function ProxyPage() {
     catch (error) { toast.show(error instanceof Error ? error.message : '无法读取运行中的程序', 'error') }
     finally { setProgramsBusy(false) }
   }
-  function showProgramPicker() {
-    setProgramOpen(true)
-    setProgramQuery('')
-    void loadRunningApplications()
-  }
   useEffect(() => {
     void refresh(); void window.electron.invoke<string[]>('proxy:getLogs').then(setLogs)
     const onFocus = () => void refresh()
@@ -101,15 +80,17 @@ export default function ProxyPage() {
     load(); const timer = setInterval(load, 1500); return () => clearInterval(timer)
   }, [tab, snapshot?.state.running])
   useEffect(() => {
-    if (!importOpen && !programOpen) return
+    if (tab === 'rules') void loadRunningApplications()
+  }, [tab])
+  useEffect(() => {
+    if (!importOpen) return
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       setImportOpen(false)
-      setProgramOpen(false)
     }
     window.addEventListener('keydown', closeOnEscape)
     return () => window.removeEventListener('keydown', closeOnEscape)
-  }, [importOpen, programOpen])
+  }, [importOpen])
 
   const selected = snapshot?.nodes.find(node => node.id === snapshot.settings.selectedNodeId)
   const connectionTotals = useMemo(() => connections.reduce((sum, item) => ({ up: sum.up + (item.upload || 0), down: sum.down + (item.download || 0) }), { up: 0, down: 0 }), [connections])
@@ -118,11 +99,18 @@ export default function ProxyPage() {
     if (!query) return programs
     return programs.filter(application => [application.displayName, application.name, application.title, application.path].some(value => value?.toLocaleLowerCase().includes(query)))
   }, [programQuery, programs])
-  const selectedApplication = programs.find(application => ruleType === 'process_path'
-    ? application.path.toLocaleLowerCase() === ruleValue.toLocaleLowerCase()
-    : application.name.toLocaleLowerCase() === ruleValue.toLocaleLowerCase())
   if (!snapshot) return <div className="flex h-full items-center justify-center text-secondary">加载代理模块…</div>
   const current = snapshot
+  const configuredPrograms = new Map<string, { path: string; action: Exclude<RuleAction, 'block'> }>()
+  for (const rule of current.rules) {
+    if (!rule.enabled || rule.type !== 'process_path' || (rule.action !== 'proxy' && rule.action !== 'direct')) continue
+    for (const path of rule.values) {
+      const key = path.toLocaleLowerCase()
+      if (!configuredPrograms.has(key)) configuredPrograms.set(key, { path, action: rule.action })
+    }
+  }
+  const runningProgramKeys = new Set(programs.map(application => application.path.toLocaleLowerCase()))
+  const offlineConfiguredPrograms = [...configuredPrograms.values()].filter(application => !runningProgramKeys.has(application.path.toLocaleLowerCase()))
 
   async function patchSettings(patch: Partial<Settings>) {
     const value = await run('settings', () => window.electron.invoke<Snapshot>('proxy:updateSettings', patch))
@@ -132,9 +120,32 @@ export default function ProxyPage() {
     const value = await run('power', () => window.electron.invoke<Snapshot>(current.state.running ? 'proxy:stop' : 'proxy:start'))
     if (value) setSnapshot(value)
   }
-  async function saveRules(rules: Rule[]) {
+  async function saveRules(rules: Rule[]): Promise<boolean> {
     const value = await run('rules', () => window.electron.invoke<Snapshot>('proxy:replaceRules', rules))
-    if (value) setSnapshot(value)
+    if (value) { setSnapshot(value); return true }
+    return false
+  }
+  function toggleProgram(path: string) {
+    setSelectedPrograms(value => {
+      const next = new Set(value)
+      if (next.has(path)) next.delete(path); else next.add(path)
+      return next
+    })
+  }
+  async function updateProgramActions(paths: string[], action: 'proxy' | 'direct' | null) {
+    const assignments = new Map(configuredPrograms)
+    for (const path of paths) {
+      const key = path.toLocaleLowerCase()
+      if (action) assignments.set(key, { path, action }); else assignments.delete(key)
+    }
+    const rules: Rule[] = (['proxy', 'direct'] as const).flatMap(ruleAction => {
+      const values = [...assignments.values()].filter(value => value.action === ruleAction).map(value => value.path)
+      return values.length ? [{
+        id: `applications-${ruleAction}`, name: ruleAction === 'proxy' ? `走代理的应用（${values.length}）` : `直连的应用（${values.length}）`,
+        enabled: true, type: 'process_path' as const, values, action: ruleAction,
+      }] : []
+    })
+    if (await saveRules(rules)) setSelectedPrograms(new Set())
   }
   async function submitImport() {
     if (importKind === 'subscription') {
@@ -144,11 +155,6 @@ export default function ProxyPage() {
     }
     const value = await run('manual', () => window.electron.invoke<Snapshot>('proxy:addManual', manual), '节点导入成功')
     if (value) { setSnapshot(value); setManual(''); setImportOpen(false) }
-  }
-  function moveRule(index: number, direction: -1 | 1) {
-    const target = index + direction
-    if (target < 0 || target >= current.rules.length) return
-    const next = [...current.rules]; [next[index], next[target]] = [next[target], next[index]]; void saveRules(next)
   }
 
   function renderNodeCard(node: Node) {
@@ -214,27 +220,40 @@ export default function ProxyPage() {
         })}
       </div>}
 
-      {tab === 'rules' && <div className="space-y-4">
-        <section className="rounded-xl border border-dividerLight bg-primary/40 p-4">
-          <div className="flex items-center"><div><h2 className="text-[12px] font-semibold text-secondaryDark">内置常用规则集</h2><p className="mt-1 text-[9px] text-secondary">随核心自动下载并每24小时更新，可与顶部路由模式组合使用。</p></div><span className="ml-auto text-[9px] text-secondary">已启用 {snapshot.settings.builtinRuleSets.length} 项</span></div>
-          <div className="mt-3 grid grid-cols-2 gap-2 xl:grid-cols-3">{builtinRuleSets.map(item => { const enabled = snapshot.settings.builtinRuleSets.includes(item.id); return <button key={item.id} disabled={snapshot.state.running} onClick={() => void patchSettings({ builtinRuleSets: enabled ? snapshot.settings.builtinRuleSets.filter(id => id !== item.id) : [...snapshot.settings.builtinRuleSets, item.id] })} className={`flex items-center rounded-lg border px-3 py-2.5 text-left ${enabled ? 'border-accent/40 bg-accent/[0.06]' : 'border-dividerLight bg-primary hover:border-dividerDark'} disabled:opacity-50`}><span className={`mr-3 flex h-5 w-5 items-center justify-center rounded ${enabled ? 'bg-accent text-white' : 'bg-white/5 text-transparent'}`}><Check size={11} /></span><span className="min-w-0 flex-1"><span className="block text-[10px] font-semibold text-secondaryDark">{item.name}</span><span className="block truncate text-[8px] text-secondary">{item.description}</span></span><span className={`ml-2 text-[8px] ${item.action === '拒绝' ? 'text-red-400' : 'text-accent'}`}>{item.action}</span></button> })}</div>
-        </section>
-        <div className="rounded-xl border border-dividerLight bg-primary/40 p-4">
-          <div className="flex gap-2">
-            <select value={ruleType} onChange={event => { setRuleType(event.target.value as RuleType); setRuleValue('') }} className="rounded-lg border border-dividerLight bg-primary px-3 text-[10px] text-secondary outline-none">{Object.entries(ruleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
-            {ruleType === 'process_path' || ruleType === 'process_name'
-              ? <button onClick={showProgramPicker} className="flex min-w-0 flex-1 items-center rounded-lg border border-dividerLight bg-primary px-3 py-2 text-left hover:border-accent/50">
-                <AppWindow size={14} className="mr-2 flex-shrink-0 text-accent" />
-                <span className="min-w-0 flex-1"><span className={`block truncate text-[10px] ${ruleValue ? 'text-secondaryDark' : 'text-secondary'}`}>{selectedApplication?.displayName || (ruleValue ? ruleValue.split(/[\\/]/).pop() : '选择正在运行的程序')}</span>{ruleValue && <span className="mt-0.5 block truncate font-mono text-[8px] text-secondary">{ruleValue}</span>}</span>
-                <ChevronDown size={12} className="ml-2 flex-shrink-0 text-secondary" />
-              </button>
-              : <Input value={ruleValue} onChange={event => setRuleValue(event.target.value)} placeholder={ruleType === 'rule_set' ? 'https://…/rules.srs 或 source JSON' : '多个值用逗号分隔'} className="flex-1" />}
-            <select value={ruleAction} onChange={event => setRuleAction(event.target.value as RuleAction)} className="rounded-lg border border-dividerLight bg-primary px-3 text-[10px] text-secondary outline-none"><option value="proxy">走代理</option><option value="direct">直连</option><option value="block">拒绝</option></select>
-            <button disabled={!ruleValue.trim()} onClick={() => { const values = ruleValue.split(/[,\n]/).map(value => value.trim()).filter(Boolean); if (!values.length) return; const rule: Rule = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: `${ruleLabels[ruleType]}：${selectedApplication?.displayName || values[0]}`, enabled: true, type: ruleType, values, action: ruleAction }; void saveRules([...snapshot.rules, rule]); setRuleValue('') }} className="rounded-lg bg-accent px-3 text-[10px] text-white disabled:opacity-30"><Plus size={12} /></button>
+      {tab === 'rules' && <div className="space-y-3">
+        {snapshot.settings.takeover !== 'tun' && <div className="flex items-center rounded-xl border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3"><Shield size={14} className="mr-3 text-amber-400" /><div><p className="text-[10px] font-semibold text-amber-300">应用分流需要 TUN 模式</p><p className="mt-0.5 text-[8px] text-secondary">“仅本地代理”和“系统代理”无法按程序识别流量。</p></div><button disabled={busy === 'settings'} onClick={() => void patchSettings({ takeover: 'tun' })} className="ml-auto rounded-lg bg-amber-500/15 px-3 py-2 text-[9px] text-amber-300 disabled:opacity-40">切换到 TUN</button></div>}
+        {snapshot.state.running && <div className="rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-4 py-2.5 text-[9px] text-blue-300">请先关闭代理再修改应用分流，重新开启后规则生效。</div>}
+        <section className="overflow-hidden rounded-xl border border-dividerLight bg-primary/40">
+          <div className="flex items-center gap-3 border-b border-dividerLight p-4">
+            <div><h2 className="text-[12px] font-semibold text-secondaryDark">运行中的软件</h2><p className="mt-1 text-[8px] text-secondary">多选软件后，直接设置为走代理或直连。</p></div>
+            <span className="ml-auto text-[8px] text-secondary">{programs.length} 个运行中 · {configuredPrograms.size} 个已配置</span>
+            <label className="flex w-56 items-center rounded-lg border border-dividerLight bg-primary px-3 focus-within:border-accent"><Search size={12} className="mr-2 text-secondary" /><input value={programQuery} onChange={event => setProgramQuery(event.target.value)} placeholder="搜索软件" className="min-w-0 flex-1 bg-transparent py-2 text-[9px] text-secondaryDark outline-none placeholder:text-secondary" /></label>
+            <button disabled={programsBusy} title="刷新运行软件" onClick={() => void loadRunningApplications()} className="rounded-lg bg-white/5 p-2 text-secondary hover:text-accent disabled:opacity-40"><RefreshCw size={13} className={programsBusy ? 'animate-spin' : ''} /></button>
           </div>
-          <p className="mt-2 text-[9px] text-secondary">规则从上到下匹配；应用规则可直接从当前运行程序中选择，在 TUN 模式下最可靠。</p>
-        </div>
-        <div className="space-y-2">{snapshot.rules.map((rule, index) => <div key={rule.id} className="flex items-center rounded-xl border border-dividerLight bg-primary/40 px-4 py-3"><Toggle disabled={snapshot.state.running} value={rule.enabled} onChange={enabled => void saveRules(snapshot.rules.map(value => value.id === rule.id ? { ...value, enabled } : value))} /><div className="ml-3 min-w-0 flex-1"><p className="truncate text-[11px] text-secondaryDark">{rule.name}</p><p className="mt-1 truncate font-mono text-[9px] text-secondary">{rule.values.join(', ')}</p></div><span className={`mr-3 rounded px-2 py-0.5 text-[9px] ${rule.action === 'proxy' ? 'bg-accent/10 text-accent' : rule.action === 'block' ? 'bg-red-500/10 text-red-400' : 'bg-blue-500/10 text-blue-400'}`}>{actionLabels[rule.action]}</span><button disabled={index === 0 || snapshot.state.running} onClick={() => moveRule(index, -1)} className="p-1 text-secondary disabled:opacity-20"><ArrowUp size={12} /></button><button disabled={index === snapshot.rules.length - 1 || snapshot.state.running} onClick={() => moveRule(index, 1)} className="p-1 text-secondary disabled:opacity-20"><ArrowDown size={12} /></button><button disabled={snapshot.state.running} onClick={() => void saveRules(snapshot.rules.filter(value => value.id !== rule.id))} className="ml-1 p-1 text-secondary hover:text-red-400 disabled:opacity-20"><Trash2 size={12} /></button></div>)}</div>
+          <div className="flex items-center gap-2 border-b border-dividerLight bg-primary/30 px-4 py-3">
+            <span className="mr-2 text-[9px] text-secondary">已选 {selectedPrograms.size} 个</span>
+            <button onClick={() => setSelectedPrograms(new Set(filteredPrograms.map(application => application.path)))} className="rounded-lg px-2.5 py-1.5 text-[8px] text-secondary hover:bg-white/5">全选当前列表</button>
+            {selectedPrograms.size > 0 && <button onClick={() => setSelectedPrograms(new Set())} className="rounded-lg px-2.5 py-1.5 text-[8px] text-secondary hover:bg-white/5">取消选择</button>}
+            <div className="ml-auto flex gap-2">
+              <button disabled={!selectedPrograms.size || snapshot.state.running || busy === 'rules'} onClick={() => void updateProgramActions([...selectedPrograms], null)} className="rounded-lg bg-white/5 px-3 py-2 text-[9px] text-secondary hover:bg-white/10 disabled:opacity-30">跟随默认</button>
+              <button disabled={!selectedPrograms.size || snapshot.state.running || busy === 'rules'} onClick={() => void updateProgramActions([...selectedPrograms], 'direct')} className="rounded-lg bg-blue-500/10 px-3 py-2 text-[9px] text-blue-300 hover:bg-blue-500/15 disabled:opacity-30">设为直连</button>
+              <button disabled={!selectedPrograms.size || snapshot.state.running || busy === 'rules'} onClick={() => void updateProgramActions([...selectedPrograms], 'proxy')} className="rounded-lg bg-accent px-3 py-2 text-[9px] font-semibold text-white hover:bg-accentLight disabled:opacity-30">设为走代理</button>
+            </div>
+          </div>
+          <div className="p-3">
+            {programsBusy && !programs.length ? <div className="p-12 text-center text-[10px] text-secondary"><RefreshCw size={18} className="mx-auto mb-2 animate-spin opacity-60" />正在读取运行软件…</div> : <div className="grid grid-cols-2 gap-2 xl:grid-cols-3">{filteredPrograms.map(application => {
+              const selected = selectedPrograms.has(application.path)
+              const action = configuredPrograms.get(application.path.toLocaleLowerCase())?.action
+              return <button key={application.path} onClick={() => toggleProgram(application.path)} className={`flex min-w-0 items-center rounded-xl border p-3 text-left transition-colors ${selected ? 'border-accent/50 bg-accent/[0.08]' : 'border-dividerLight bg-primary/50 hover:border-dividerDark hover:bg-primary'}`}>
+                <span className="relative flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/5">{application.icon ? <img src={application.icon} alt="" className="h-8 w-8 object-contain" /> : <AppWindow size={17} className="text-secondary" />}{selected && <span className="absolute inset-0 flex items-center justify-center bg-accent/80 text-white"><Check size={15} /></span>}</span>
+                <span className="ml-3 min-w-0 flex-1"><span className="block truncate text-[10px] font-semibold text-secondaryDark">{application.displayName}</span><span className="mt-0.5 block truncate font-mono text-[8px] text-secondary">{application.name}</span>{application.title && <span className="mt-0.5 block truncate text-[8px] text-secondary/70">{application.title}</span>}</span>
+                <span className={`ml-2 flex-shrink-0 rounded px-2 py-1 text-[8px] ${action === 'proxy' ? 'bg-accent/15 text-accent' : action === 'direct' ? 'bg-blue-500/15 text-blue-300' : 'bg-white/5 text-secondary'}`}>{action === 'proxy' ? '代理' : action === 'direct' ? '直连' : '默认'}</span>
+              </button>
+            })}</div>}
+            {!programsBusy && !filteredPrograms.length && <div className="p-12 text-center text-[10px] text-secondary"><AppWindow size={20} className="mx-auto mb-2 opacity-40" />没有匹配的运行软件</div>}
+          </div>
+        </section>
+        {offlineConfiguredPrograms.length > 0 && <section className="rounded-xl border border-dividerLight bg-primary/30 p-3"><h3 className="px-2 pb-2 text-[9px] font-semibold text-secondaryDark">已配置但当前未运行</h3><div className="space-y-1">{offlineConfiguredPrograms.map(application => <div key={application.path} className="flex items-center rounded-lg px-3 py-2 hover:bg-white/[0.03]"><AppWindow size={13} className="mr-3 text-secondary" /><span className="min-w-0 flex-1 truncate font-mono text-[8px] text-secondary">{application.path}</span><span className={`mr-2 rounded px-2 py-0.5 text-[8px] ${application.action === 'proxy' ? 'bg-accent/10 text-accent' : 'bg-blue-500/10 text-blue-300'}`}>{application.action === 'proxy' ? '代理' : '直连'}</span><button disabled={snapshot.state.running || busy === 'rules'} onClick={() => void updateProgramActions([application.path], null)} className="rounded p-1.5 text-secondary hover:bg-red-500/10 hover:text-red-400 disabled:opacity-30"><Trash2 size={11} /></button></div>)}</div></section>}
       </div>}
 
       {tab === 'connections' && <div><div className="mb-3 flex gap-3 text-[10px] text-secondary"><span>{connections.length} 条连接</span><span>↑ {bytes(connectionTotals.up)}</span><span>↓ {bytes(connectionTotals.down)}</span></div><div className="overflow-hidden rounded-xl border border-dividerLight"><table className="w-full text-left text-[9px]"><thead className="bg-primary text-secondary"><tr><th className="px-3 py-2">应用</th><th>目标</th><th>网络</th><th>链路</th><th>流量</th></tr></thead><tbody>{connections.map((connection, index) => <tr key={connection.id || index} className="border-t border-dividerLight text-secondary"><td className="max-w-44 truncate px-3 py-2 text-secondaryDark">{connection.metadata?.process || connection.metadata?.processPath || '—'}</td><td className="max-w-64 truncate">{connection.metadata?.host || connection.metadata?.destinationIP}:{connection.metadata?.destinationPort}</td><td>{connection.metadata?.network || connection.metadata?.type}</td><td>{connection.chains?.join(' → ') || '—'}</td><td>↑{bytes(connection.upload)} ↓{bytes(connection.download)}</td></tr>)}</tbody></table>{!connections.length && <p className="p-10 text-center text-secondary">{snapshot.state.running ? '暂无活动连接' : '代理未运行'}</p>}</div></div>}
@@ -265,23 +284,5 @@ export default function ProxyPage() {
       </div>
     </div>}
 
-    {programOpen && <div onMouseDown={() => setProgramOpen(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm">
-      <div onMouseDown={event => event.stopPropagation()} className="flex max-h-[75vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-dividerDark bg-popover shadow-2xl">
-        <div className="flex items-center border-b border-dividerLight px-5 py-4"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent/10 text-accent"><AppWindow size={16} /></div><div className="ml-3"><h2 className="text-[12px] font-semibold text-secondaryDark">选择运行中的程序</h2><p className="mt-0.5 text-[9px] text-secondary">选中后自动读取进程名称和程序路径</p></div><button onClick={() => setProgramOpen(false)} className="ml-auto rounded-lg p-1.5 text-secondary hover:bg-white/5 hover:text-secondaryDark"><X size={14} /></button></div>
-        <div className="flex gap-2 border-b border-dividerLight p-3"><label className="flex min-w-0 flex-1 items-center rounded-lg border border-dividerLight bg-primary px-3 focus-within:border-accent"><Search size={13} className="mr-2 flex-shrink-0 text-secondary" /><input autoFocus value={programQuery} onChange={event => setProgramQuery(event.target.value)} placeholder="搜索程序名称、窗口或路径" className="min-w-0 flex-1 bg-transparent py-2 text-[10px] text-secondaryDark outline-none placeholder:text-secondary" /></label><button disabled={programsBusy} title="刷新程序列表" onClick={() => void loadRunningApplications()} className="rounded-lg bg-white/5 px-3 text-secondary hover:text-accent disabled:opacity-40"><RefreshCw size={13} className={programsBusy ? 'animate-spin' : ''} /></button></div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-2">
-          {programsBusy && !programs.length ? <div className="p-12 text-center text-[10px] text-secondary"><RefreshCw size={18} className="mx-auto mb-2 animate-spin opacity-60" />正在读取运行程序…</div> : filteredPrograms.map(application => {
-            const selected = ruleType === 'process_path' ? application.path.toLocaleLowerCase() === ruleValue.toLocaleLowerCase() : application.name.toLocaleLowerCase() === ruleValue.toLocaleLowerCase()
-            return <button key={application.path} onClick={() => { setRuleValue(ruleType === 'process_path' ? application.path : application.name); setProgramOpen(false) }} className={`flex w-full items-center rounded-xl px-3 py-2.5 text-left ${selected ? 'bg-accent/10' : 'hover:bg-white/[0.04]'}`}>
-              <span className={`flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-lg ${selected ? 'bg-accent/15 text-accent' : 'bg-white/5 text-secondary'}`}><AppWindow size={16} /></span>
-              <span className="ml-3 min-w-0 flex-1"><span className="flex items-center gap-2"><span className="truncate text-[10px] font-semibold text-secondaryDark">{application.displayName}</span><span className="flex-shrink-0 font-mono text-[8px] text-secondary">{application.name}</span></span>{application.title && <span className="mt-0.5 block truncate text-[8px] text-secondary">{application.title}</span>}<span className="mt-0.5 block truncate font-mono text-[8px] text-secondary/70">{application.path}</span></span>
-              {selected && <Check size={14} className="ml-3 flex-shrink-0 text-accent" />}
-            </button>
-          })}
-          {!programsBusy && !filteredPrograms.length && <div className="p-12 text-center text-[10px] text-secondary"><AppWindow size={20} className="mx-auto mb-2 opacity-40" />{programQuery ? '没有匹配的运行程序' : '没有读取到可选择的程序'}</div>}
-        </div>
-        <div className="border-t border-dividerLight px-4 py-2 text-[8px] text-secondary">共 {filteredPrograms.length} 个程序 · 如果目标程序刚启动，请点击刷新</div>
-      </div>
-    </div>}
   </div>
 }
