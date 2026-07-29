@@ -121,7 +121,7 @@ $stale=Get-CimInstance Win32_Process -Filter "Name='sing-box.exe'" | Where-Objec
 foreach($process in $stale){Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue}
 Remove-Item $stderr,$stdout -Force -ErrorAction SilentlyContinue
 $argumentLine='run -c "'+$config+'" -D "'+$data+'"'
-$child=Start-Process -FilePath $core -ArgumentList $argumentLine -RedirectStandardError $stderr -RedirectStandardOutput $stdout -PassThru
+$child=Start-Process -FilePath $core -ArgumentList $argumentLine -WindowStyle Hidden -RedirectStandardError $stderr -RedirectStandardOutput $stdout -PassThru
 [IO.File]::WriteAllText($pidFile,[string]$child.Id)
 while(-not $child.HasExited){
   if(Test-Path $stopFile){break}
@@ -134,7 +134,8 @@ if(-not $child.HasExited){Stop-Process -Id $child.Id -Force}
 Remove-Item $pidFile,$stopFile,$heartbeat -Force -ErrorAction SilentlyContinue
 `
   writeFileSync(helperPath, helper, 'utf8')
-  const launch = `$p=Start-Process -FilePath 'powershell.exe' -ArgumentList ${quotePs(`-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${helperPath}"`)} -Verb RunAs -PassThru; $p.Id`
+  const helperArguments = `-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${helperPath}"`
+  const launch = `$p=Start-Process -FilePath 'powershell.exe' -ArgumentList ${quotePs(helperArguments)} -Verb RunAs -WindowStyle Hidden -PassThru; $p.Id`
   const result = await collectProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', launch])
   if (result.code !== 0) throw new Error('未获得 TUN 管理员权限')
   const started = Date.now()
