@@ -36,7 +36,7 @@ function elevatedHeartbeatPath(): string { return join(getProxyDir(), 'runtime',
 function elevatedErrorPath(): string { return join(getProxyDir(), 'runtime', 'tun-core.stderr.log') }
 function elevatedOutputPath(): string { return join(getProxyDir(), 'runtime', 'tun-core.stdout.log') }
 function pushLog(line: string): void {
-  const safe = line.replace(/hysteria2:\/\/[^\s]+/gi, 'hysteria2://••••')
+  const safe = line.replace(/(?:hysteria2|hy2|vless):\/\/[^\s]+/gi, match => `${match.split(':')[0]}://••••`)
   memoryLogs.push(safe)
   if (memoryLogs.length > 500) memoryLogs.splice(0, memoryLogs.length - 500)
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send('proxy:log', safe)
@@ -49,7 +49,14 @@ function publicSnapshot(): ProxySnapshot {
   const settings = loadSettings(), vault = loadVault()
   return {
     settings,
-    nodes: vault.nodes.map(node => ({ ...node, password: '', obfs: node.obfs ? { ...node.obfs, password: '' } : undefined })),
+    nodes: vault.nodes.map(node => ({
+      ...node,
+      password: node.password !== undefined ? '' : undefined,
+      uuid: node.uuid !== undefined ? '' : undefined,
+      publicKey: node.publicKey !== undefined ? '' : undefined,
+      shortId: node.shortId !== undefined ? '' : undefined,
+      obfs: node.obfs ? { ...node.obfs, password: '' } : undefined,
+    })),
     subscriptions: vault.subscriptions.map(({ url, ...subscription }) => ({ ...subscription, urlMasked: maskSubscriptionUrl(url) })),
     rules: loadRules(), state: { ...state, coreInstalled: existsSync(corePath()) }, dataDir: getProxyDir(),
   }
@@ -91,6 +98,17 @@ async function waitForApi(timeout = 30_000): Promise<boolean> {
   return false
 }
 
+async function measureNodeDelay(id: string, settings: ProxySettings, timeout = 8000): Promise<number> {
+  const url = `http://127.0.0.1:${settings.apiPort}/proxies/${encodeURIComponent(`node-${id}`)}/delay?timeout=${timeout}&url=${encodeURIComponent('https://www.gstatic.com/generate_204')}`
+  let response: Response
+  try { response = await net.fetch(url, { headers: { Authorization: `Bearer ${apiSecret}` } }) }
+  catch { throw new Error('节点连接失败：代理核心无法完成连通性检测') }
+  if (!response.ok) throw new Error('节点连接失败：服务器无响应或当前网络不支持该节点')
+  const delay = Number((await response.json() as { delay?: number }).delay)
+  if (!Number.isFinite(delay) || delay <= 0) throw new Error('节点连接失败：没有收到有效响应')
+  return delay
+}
+
 function quotePs(value: string): string { return `'${value.replace(/'/g, "''")}'` }
 
 async function spawnElevated(): Promise<void> {
@@ -110,7 +128,7 @@ $stale=Get-CimInstance Win32_Process -Filter "Name='sing-box.exe'" | Where-Objec
 foreach($process in $stale){Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue}
 Remove-Item $stderr,$stdout -Force -ErrorAction SilentlyContinue
 $argumentLine='run -c "'+$config+'" -D "'+$data+'"'
-$child=Start-Process -FilePath $core -ArgumentList $argumentLine -RedirectStandardError $stderr -RedirectStandardOutput $stdout -PassThru
+$child=Start-Process -FilePath $core -ArgumentList $argumentLine -WindowStyle Hidden -RedirectStandardError $stderr -RedirectStandardOutput $stdout -PassThru
 [IO.File]::WriteAllText($pidFile,[string]$child.Id)
 while(-not $child.HasExited){
   if(Test-Path $stopFile){break}
@@ -123,7 +141,8 @@ if(-not $child.HasExited){Stop-Process -Id $child.Id -Force}
 Remove-Item $pidFile,$stopFile,$heartbeat -Force -ErrorAction SilentlyContinue
 `
   writeFileSync(helperPath, helper, 'utf8')
-  const launch = `$p=Start-Process -FilePath 'powershell.exe' -ArgumentList ${quotePs(`-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${helperPath}"`)} -Verb RunAs -PassThru; $p.Id`
+  const helperArguments = `-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "${helperPath}"`
+  const launch = `$p=Start-Process -FilePath 'powershell.exe' -ArgumentList ${quotePs(helperArguments)} -Verb RunAs -WindowStyle Hidden -PassThru; $p.Id`
   const result = await collectProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', launch])
   if (result.code !== 0) throw new Error('未获得 TUN 管理员权限')
   const started = Date.now()
@@ -164,7 +183,7 @@ export async function startProxy(): Promise<ProxySnapshot> {
   if (state.running || state.phase === 'starting') return publicSnapshot()
   const settings = loadSettings(), vault = loadVault()
   if (!existsSync(corePath())) throw new Error('尚未安装代理核心')
-  if (!vault.nodes.length) throw new Error('请先导入至少一个 Hysteria 2 节点')
+  if (!vault.nodes.length) throw new Error('请先导入至少一个受支持的代理节点')
   if (!settings.selectedNodeId || !vault.nodes.some(node => node.id === settings.selectedNodeId)) settings.selectedNodeId = vault.nodes[0].id
   setState({ phase: 'starting', running: false, message: settings.takeover === 'tun' ? '正在申请 TUN 权限…' : '正在启动代理核心…', takeover: settings.takeover })
   stopping = false
@@ -182,12 +201,15 @@ export async function startProxy(): Promise<ProxySnapshot> {
     if (!await waitForApi()) {
       const diagnostic = [elevatedErrorPath(), elevatedOutputPath(), logPath()].flatMap(file => {
         try { return readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).slice(-4) } catch { return [] }
-      }).join(' | ').replace(/hysteria2:\/\/[^\s|]+/gi, 'hysteria2://••••')
+      }).join(' | ').replace(/(?:hysteria2|hy2|vless):\/\/[^\s|]+/gi, match => `${match.split(':')[0]}://••••`)
       throw new Error(diagnostic ? `代理核心启动失败：${diagnostic}` : '代理核心启动超时，请查看日志')
     }
+    setState({ message: '正在检测节点连通性…' })
+    const delay = await measureNodeDelay(settings.selectedNodeId, settings)
     if (settings.takeover === 'system') await enableSystemProxy(settings.mixedPort)
     settings.enabled = true; saveSettings(settings)
-    setState({ phase: 'running', running: true, message: '代理运行中', startedAt: Date.now(), activeNodeId: settings.selectedNodeId, takeover: settings.takeover })
+    const message = settings.takeover === 'none' ? `节点可用 · ${delay} ms（仅本地端口）` : `代理运行中 · ${delay} ms`
+    setState({ phase: 'running', running: true, message, startedAt: Date.now(), activeNodeId: settings.selectedNodeId, takeover: settings.takeover })
     startHealthMonitor()
     return publicSnapshot()
   } catch (error) {
@@ -371,7 +393,7 @@ export async function addSubscription(name: string, url: string): Promise<ProxyS
 
 export function addManual(value: string): ProxySnapshot {
   const nodes = parseManualImport(value)
-  if (!nodes.length) throw new Error('没有识别到 Hysteria 2 节点')
+  if (!nodes.length) throw new Error('没有识别到受支持的 Hysteria 2 或 VLESS Reality 节点')
   const vault = loadVault(), map = new Map(vault.nodes.map(node => [node.id, node]))
   for (const node of nodes) map.set(node.id, node)
   vault.nodes = [...map.values()]; saveVault(vault)
@@ -439,11 +461,7 @@ export async function selectNode(id: string): Promise<ProxySnapshot> {
 
 export async function testNode(id: string): Promise<number> {
   if (!state.running) throw new Error('请先启动代理')
-  const settings = loadSettings()
-  const url = `http://127.0.0.1:${settings.apiPort}/proxies/${encodeURIComponent(`node-${id}`)}/delay?timeout=8000&url=${encodeURIComponent('https://www.gstatic.com/generate_204')}`
-  const response = await net.fetch(url, { headers: { Authorization: `Bearer ${apiSecret}` } })
-  if (!response.ok) throw new Error('节点测试失败')
-  return Number((await response.json() as { delay?: number }).delay) || -1
+  return await measureNodeDelay(id, loadSettings())
 }
 
 function clashMode(value: ProxySettings['routeMode']): string {

@@ -6,15 +6,20 @@ export type ProxyRuleType = 'process_name' | 'process_path' | 'domain' | 'domain
 export interface ProxyNode {
   id: string
   name: string
-  type: 'hysteria2'
+  type: 'hysteria2' | 'vless'
   server: string
   serverPort: number
-  password: string
+  password?: string
   sni?: string
   insecure?: boolean
   obfs?: { type: 'salamander'; password: string }
   upMbps?: number
   downMbps?: number
+  uuid?: string
+  flow?: 'xtls-rprx-vision'
+  publicKey?: string
+  shortId?: string
+  fingerprint?: string
   source: 'manual' | string
 }
 
@@ -38,6 +43,15 @@ export interface ProxyRule {
   type: ProxyRuleType
   values: string[]
   action: ProxyRuleAction
+}
+
+export interface RunningApplication {
+  pid: number
+  name: string
+  displayName: string
+  path: string
+  title?: string
+  icon?: string
 }
 
 export interface ProxySettings {

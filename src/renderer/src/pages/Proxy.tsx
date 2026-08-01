@@ -1,36 +1,25 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Activity, ArrowDown, ArrowUp, Check, ChevronDown, Download, FolderOpen, Gauge, Globe2, Network, Plus, Power, RefreshCw, Server, Shield, Trash2 } from 'lucide-react'
+import { Activity, AppWindow, Check, ChevronDown, Download, FolderOpen, Gauge, Globe2, Link2, Network, Plus, Power, RefreshCw, Search, Server, Shield, Trash2, X } from 'lucide-react'
 import { useToastStore } from '../store/toast'
 
 type Takeover = 'none' | 'system' | 'tun'
 type RouteMode = 'rule' | 'whitelist' | 'blacklist' | 'global' | 'direct'
 type RuleType = 'process_name' | 'process_path' | 'domain' | 'domain_suffix' | 'domain_keyword' | 'ip_cidr' | 'port' | 'protocol' | 'rule_set'
 type RuleAction = 'proxy' | 'direct' | 'block'
-interface Node { id: string; name: string; server: string; serverPort: number; source: string; insecure?: boolean }
+interface Node { id: string; name: string; type: 'hysteria2' | 'vless'; server: string; serverPort: number; source: string; insecure?: boolean; flow?: 'xtls-rprx-vision' }
 interface Subscription { id: string; name: string; urlMasked: string; enabled: boolean; updateHours: number; lastUpdated?: number; nextUpdate?: number; error?: string; nodeIds: string[]; userInfo?: { upload?: number; download?: number; total?: number; expire?: number } }
 interface Rule { id: string; name: string; enabled: boolean; type: RuleType; values: string[]; action: RuleAction }
 interface Settings { version: 1; enabled: boolean; takeover: Takeover; routeMode: RouteMode; selectedNodeId: string; mixedPort: number; apiPort: number; lanDirect: boolean; strictRoute: boolean; autoStart: boolean; builtinRuleSets: string[] }
 interface RuntimeState { phase: string; running: boolean; message: string; coreInstalled: boolean; coreVersion?: string; activeNodeId?: string; takeover: Takeover; startedAt?: number; progress?: number }
 interface Snapshot { settings: Settings; nodes: Node[]; subscriptions: Subscription[]; rules: Rule[]; state: RuntimeState; dataDir: string }
 interface Connection { id?: string; upload?: number; download?: number; metadata?: { host?: string; destinationIP?: string; destinationPort?: string; process?: string; processPath?: string; network?: string; type?: string }; chains?: string[] }
-type Tab = 'nodes' | 'subscriptions' | 'rules' | 'connections' | 'logs' | 'settings'
+interface RunningApplication { pid: number; name: string; displayName: string; path: string; title?: string; icon?: string }
+type Tab = 'nodes' | 'rules' | 'connections' | 'logs' | 'settings'
+type ImportKind = 'subscription' | 'uri'
 
 const tabs: Array<{ id: Tab; label: string }> = [
-  { id: 'nodes', label: '节点' }, { id: 'subscriptions', label: '订阅' }, { id: 'rules', label: '分流规则' },
+  { id: 'nodes', label: '节点' }, { id: 'rules', label: '分流规则' },
   { id: 'connections', label: '实时连接' }, { id: 'logs', label: '日志' }, { id: 'settings', label: '设置' },
-]
-const ruleLabels: Record<RuleType, string> = { process_name: '应用进程名', process_path: '应用路径', domain: '完整域名', domain_suffix: '域名后缀', domain_keyword: '域名关键词', ip_cidr: 'IP / CIDR', port: '目标端口', protocol: '协议', rule_set: '远程规则集' }
-const actionLabels: Record<RuleAction, string> = { proxy: '代理', direct: '直连', block: '拒绝' }
-const builtinRuleSets = [
-  { id: 'ads', name: '广告拦截', description: '常见广告与追踪域名', action: '拒绝' },
-  { id: 'ai', name: 'AI 服务', description: 'OpenAI、Claude、Gemini 等', action: '代理' },
-  { id: 'github', name: 'GitHub', description: '代码、Release与Copilot', action: '代理' },
-  { id: 'steam', name: 'Steam', description: '商店与社区服务', action: '代理' },
-  { id: 'microsoft', name: 'Microsoft', description: '微软海外服务', action: '代理' },
-  { id: 'apple', name: 'Apple', description: 'Apple 海外服务', action: '代理' },
-  { id: 'telegram', name: 'Telegram', description: 'Telegram域名与服务', action: '代理' },
-  { id: 'youtube', name: 'YouTube', description: 'YouTube视频服务', action: '代理' },
-  { id: 'netflix', name: 'Netflix', description: 'Netflix流媒体', action: '代理' },
 ]
 
 function bytes(value = 0): string {
@@ -52,12 +41,15 @@ export default function ProxyPage() {
   const [subName, setSubName] = useState('')
   const [subUrl, setSubUrl] = useState('')
   const [manual, setManual] = useState('')
+  const [importOpen, setImportOpen] = useState(false)
+  const [importKind, setImportKind] = useState<ImportKind>('subscription')
   const [delays, setDelays] = useState<Record<string, number>>({})
   const [logs, setLogs] = useState<string[]>([])
   const [connections, setConnections] = useState<Connection[]>([])
-  const [ruleType, setRuleType] = useState<RuleType>('process_path')
-  const [ruleValue, setRuleValue] = useState('')
-  const [ruleAction, setRuleAction] = useState<RuleAction>('proxy')
+  const [programs, setPrograms] = useState<RunningApplication[]>([])
+  const [programQuery, setProgramQuery] = useState('')
+  const [programsBusy, setProgramsBusy] = useState(false)
+  const [selectedPrograms, setSelectedPrograms] = useState<Set<string>>(() => new Set())
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set())
   const toast = useToastStore()
 
@@ -67,6 +59,12 @@ export default function ProxyPage() {
     try { const result = await action(); if (success) toast.show(success, 'success'); return result }
     catch (error) { toast.show(error instanceof Error ? error.message : String(error), 'error') }
     finally { setBusy('') }
+  }
+  async function loadRunningApplications() {
+    setProgramsBusy(true)
+    try { setPrograms(await window.electron.invoke<RunningApplication[]>('proxy:listRunningApplications')) }
+    catch (error) { toast.show(error instanceof Error ? error.message : '无法读取运行中的程序', 'error') }
+    finally { setProgramsBusy(false) }
   }
   useEffect(() => {
     void refresh(); void window.electron.invoke<string[]>('proxy:getLogs').then(setLogs)
@@ -81,11 +79,38 @@ export default function ProxyPage() {
     const load = () => void window.electron.invoke<{ connections?: Connection[] }>('proxy:getConnections').then(value => setConnections(value.connections ?? []))
     load(); const timer = setInterval(load, 1500); return () => clearInterval(timer)
   }, [tab, snapshot?.state.running])
+  useEffect(() => {
+    if (tab === 'rules') void loadRunningApplications()
+  }, [tab])
+  useEffect(() => {
+    if (!importOpen) return
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      setImportOpen(false)
+    }
+    window.addEventListener('keydown', closeOnEscape)
+    return () => window.removeEventListener('keydown', closeOnEscape)
+  }, [importOpen])
 
   const selected = snapshot?.nodes.find(node => node.id === snapshot.settings.selectedNodeId)
   const connectionTotals = useMemo(() => connections.reduce((sum, item) => ({ up: sum.up + (item.upload || 0), down: sum.down + (item.download || 0) }), { up: 0, down: 0 }), [connections])
+  const filteredPrograms = useMemo(() => {
+    const query = programQuery.trim().toLocaleLowerCase()
+    if (!query) return programs
+    return programs.filter(application => [application.displayName, application.name, application.title, application.path].some(value => value?.toLocaleLowerCase().includes(query)))
+  }, [programQuery, programs])
   if (!snapshot) return <div className="flex h-full items-center justify-center text-secondary">加载代理模块…</div>
   const current = snapshot
+  const configuredPrograms = new Map<string, { path: string; action: Exclude<RuleAction, 'block'> }>()
+  for (const rule of current.rules) {
+    if (!rule.enabled || rule.type !== 'process_path' || (rule.action !== 'proxy' && rule.action !== 'direct')) continue
+    for (const path of rule.values) {
+      const key = path.toLocaleLowerCase()
+      if (!configuredPrograms.has(key)) configuredPrograms.set(key, { path, action: rule.action })
+    }
+  }
+  const runningProgramKeys = new Set(programs.map(application => application.path.toLocaleLowerCase()))
+  const offlineConfiguredPrograms = [...configuredPrograms.values()].filter(application => !runningProgramKeys.has(application.path.toLocaleLowerCase()))
 
   async function patchSettings(patch: Partial<Settings>) {
     const value = await run('settings', () => window.electron.invoke<Snapshot>('proxy:updateSettings', patch))
@@ -95,20 +120,47 @@ export default function ProxyPage() {
     const value = await run('power', () => window.electron.invoke<Snapshot>(current.state.running ? 'proxy:stop' : 'proxy:start'))
     if (value) setSnapshot(value)
   }
-  async function saveRules(rules: Rule[]) {
+  async function saveRules(rules: Rule[]): Promise<boolean> {
     const value = await run('rules', () => window.electron.invoke<Snapshot>('proxy:replaceRules', rules))
-    if (value) setSnapshot(value)
+    if (value) { setSnapshot(value); return true }
+    return false
   }
-  function moveRule(index: number, direction: -1 | 1) {
-    const target = index + direction
-    if (target < 0 || target >= current.rules.length) return
-    const next = [...current.rules]; [next[index], next[target]] = [next[target], next[index]]; void saveRules(next)
+  function toggleProgram(path: string) {
+    setSelectedPrograms(value => {
+      const next = new Set(value)
+      if (next.has(path)) next.delete(path); else next.add(path)
+      return next
+    })
+  }
+  async function updateProgramActions(paths: string[], action: 'proxy' | 'direct' | null) {
+    const assignments = new Map(configuredPrograms)
+    for (const path of paths) {
+      const key = path.toLocaleLowerCase()
+      if (action) assignments.set(key, { path, action }); else assignments.delete(key)
+    }
+    const rules: Rule[] = (['proxy', 'direct'] as const).flatMap(ruleAction => {
+      const values = [...assignments.values()].filter(value => value.action === ruleAction).map(value => value.path)
+      return values.length ? [{
+        id: `applications-${ruleAction}`, name: ruleAction === 'proxy' ? `走代理的应用（${values.length}）` : `直连的应用（${values.length}）`,
+        enabled: true, type: 'process_path' as const, values, action: ruleAction,
+      }] : []
+    })
+    if (await saveRules(rules)) setSelectedPrograms(new Set())
+  }
+  async function submitImport() {
+    if (importKind === 'subscription') {
+      const value = await run('add-sub', () => window.electron.invoke<Snapshot>('proxy:addSubscription', { name: subName, url: subUrl }), '订阅导入成功')
+      if (value) { setSnapshot(value); setSubUrl(''); setSubName(''); setImportOpen(false) }
+      return
+    }
+    const value = await run('manual', () => window.electron.invoke<Snapshot>('proxy:addManual', manual), '节点导入成功')
+    if (value) { setSnapshot(value); setManual(''); setImportOpen(false) }
   }
 
   function renderNodeCard(node: Node) {
     const active = node.id === snapshot!.settings.selectedNodeId
     return <div key={node.id} className={`rounded-xl p-4 ${active ? 'bg-accent/[0.07] ring-1 ring-accent/25' : 'bg-primary/60 hover:bg-primaryDark/70'}`}>
-      <div className="flex items-start gap-3"><div className={`mt-0.5 flex h-8 w-8 items-center justify-center rounded-lg ${active ? 'bg-accent/15 text-accent' : 'bg-white/5 text-secondary'}`}><Globe2 size={15} /></div><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-semibold text-secondaryDark">{node.name}</p><p className="mt-1 truncate font-mono text-[9px] text-secondary">{node.server}:{node.serverPort} · Hysteria 2{node.insecure ? ' · TLS不验证' : ''}</p></div>{active && <span className="flex items-center gap-1 text-[9px] text-accent"><Check size={10} />当前</span>}</div>
+      <div className="flex items-start gap-3"><div className={`mt-0.5 flex h-8 w-8 items-center justify-center rounded-lg ${active ? 'bg-accent/15 text-accent' : 'bg-white/5 text-secondary'}`}><Globe2 size={15} /></div><div className="min-w-0 flex-1"><p className="truncate text-[12px] font-semibold text-secondaryDark">{node.name}</p><p className="mt-1 truncate font-mono text-[9px] text-secondary">{node.server}:{node.serverPort} · {node.type === 'vless' ? `VLESS · Reality${node.flow ? ' · Vision' : ''}` : 'Hysteria 2'}{node.insecure ? ' · TLS不验证' : ''}</p></div>{active && <span className="flex items-center gap-1 text-[9px] text-accent"><Check size={10} />当前</span>}</div>
       <div className="mt-4 flex items-center"><span className={`text-[10px] ${delays[node.id] > 0 ? delays[node.id] < 180 ? 'text-accent' : 'text-amber-400' : 'text-secondary'}`}>{delays[node.id] ? `${delays[node.id]} ms` : '未测速'}</span><div className="ml-auto flex gap-1"><button disabled={!snapshot!.state.running} onClick={async () => { const delay = await run(`test-${node.id}`, () => window.electron.invoke<number>('proxy:testNode', node.id)); if (delay !== undefined) setDelays(value => ({ ...value, [node.id]: delay })) }} className="rounded px-2 py-1 text-[9px] text-secondary hover:bg-white/5 disabled:opacity-30"><Gauge size={11} className="mr-1 inline" />测速</button><button disabled={active} onClick={async () => { const value = await run(`select-${node.id}`, () => window.electron.invoke<Snapshot>('proxy:selectNode', node.id), '节点已切换'); if (value) setSnapshot(value) }} className="rounded px-2 py-1 text-[9px] text-accent hover:bg-accent/10 disabled:opacity-30">选择</button>{node.source === 'manual' && <button onClick={async () => { const value = await window.electron.invoke<Snapshot>('proxy:removeNode', node.id); setSnapshot(value) }} className="rounded p-1 text-secondary hover:bg-red-500/10 hover:text-red-400"><Trash2 size={11} /></button>}</div></div>
     </div>
   }
@@ -131,33 +183,78 @@ export default function ProxyPage() {
     </header>
 
     <nav className="flex h-11 flex-shrink-0 items-end gap-1 border-b border-dividerLight px-5">
-      {tabs.map(item => <button key={item.id} onClick={() => setTab(item.id)} className={`h-10 border-b-2 px-3 text-[10px] ${tab === item.id ? 'border-accent text-accent' : 'border-transparent text-secondary hover:text-secondaryDark'}`}>{item.label}{item.id === 'connections' && snapshot.state.running ? ` ${connections.length}` : ''}</button>)}
+      <button onClick={() => setTab('nodes')} className={`h-10 border-b-2 px-3 text-[10px] ${tab === 'nodes' ? 'border-accent text-accent' : 'border-transparent text-secondary hover:text-secondaryDark'}`}>节点</button>
+      <button onClick={() => setImportOpen(true)} title="导入订阅或节点 URI" aria-label="导入订阅或节点 URI" className={`mb-2 ml-1 flex h-6 w-6 items-center justify-center rounded-md transition-colors ${importOpen ? 'bg-accent text-white' : 'bg-white/5 text-secondary hover:bg-accent/15 hover:text-accent'}`}><Plus size={13} /></button>
+      {tabs.filter(item => item.id !== 'nodes').map(item => <button key={item.id} onClick={() => setTab(item.id)} className={`h-10 border-b-2 px-3 text-[10px] ${tab === item.id ? 'border-accent text-accent' : 'border-transparent text-secondary hover:text-secondaryDark'}`}>{item.label}{item.id === 'connections' && snapshot.state.running ? ` ${connections.length}` : ''}</button>)}
     </nav>
 
     <main className="min-h-0 flex-1 overflow-y-auto p-5">
       {tab === 'nodes' && <div className="space-y-4">
-        {!snapshot.nodes.length && <div className="rounded-xl bg-primary/40 p-12 text-center text-secondary"><Server size={28} className="mx-auto mb-2 opacity-40" />从“订阅”栏目导入节点后即可使用</div>}
-        {[...snapshot.subscriptions.map(subscription => ({ id: subscription.id, name: subscription.name, enabled: subscription.enabled, nodes: snapshot.nodes.filter(node => node.source === subscription.id) })), { id: 'manual', name: '手动导入', enabled: true, nodes: snapshot.nodes.filter(node => !snapshot.subscriptions.some(subscription => subscription.id === node.source)) }].filter(group => group.nodes.length > 0).map(group => {
+        {!snapshot.nodes.length && !snapshot.subscriptions.length && <div className="rounded-xl bg-primary/40 p-12 text-center text-secondary"><Server size={28} className="mx-auto mb-2 opacity-40" /><p className="text-[11px]">还没有可用节点</p><button onClick={() => setImportOpen(true)} className="mt-3 rounded-lg bg-accent/10 px-3 py-2 text-[10px] text-accent hover:bg-accent/15"><Plus size={12} className="mr-1 inline" />导入订阅或节点 URI</button></div>}
+        {[
+          ...snapshot.subscriptions.map(subscription => ({ id: subscription.id, name: subscription.name, enabled: subscription.enabled, nodes: snapshot.nodes.filter(node => node.source === subscription.id), subscription })),
+          ...(() => { const nodes = snapshot.nodes.filter(node => !snapshot.subscriptions.some(subscription => subscription.id === node.source)); return nodes.length ? [{ id: 'manual', name: '手动导入', enabled: true, nodes, subscription: undefined }] : [] })(),
+        ].map(group => {
           const collapsed = collapsedGroups.has(group.id)
           return <section key={group.id} className="rounded-xl bg-primary/30 p-3">
-            <button onClick={() => setCollapsedGroups(value => { const next = new Set(value); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); return next })} className="flex w-full items-center rounded-lg px-2 py-1.5 text-left hover:bg-white/[0.03]">
-              <ChevronDown size={14} className={`mr-2 text-secondary transition-transform ${collapsed ? '-rotate-90' : ''}`} />
-              <span className="text-[11px] font-semibold text-secondaryDark">{group.name}</span>
-              {!group.enabled && <span className="ml-2 rounded bg-white/5 px-1.5 py-0.5 text-[8px] text-secondary">已停用</span>}
-              <span className="ml-auto text-[9px] text-secondary">{group.nodes.length} 个节点</span>
-            </button>
-            {!collapsed && <div className="mt-2 grid grid-cols-1 gap-3 xl:grid-cols-2">{group.nodes.map(renderNodeCard)}</div>}
+            <div className="flex items-center gap-2">
+              <button onClick={() => setCollapsedGroups(value => { const next = new Set(value); if (next.has(group.id)) next.delete(group.id); else next.add(group.id); return next })} className="flex min-w-0 flex-1 items-center rounded-lg px-2 py-1.5 text-left hover:bg-white/[0.03]">
+                <ChevronDown size={14} className={`mr-2 flex-shrink-0 text-secondary transition-transform ${collapsed ? '-rotate-90' : ''}`} />
+                <span className="truncate text-[11px] font-semibold text-secondaryDark">{group.name}</span>
+                {!group.enabled && <span className="ml-2 rounded bg-white/5 px-1.5 py-0.5 text-[8px] text-secondary">已停用</span>}
+                <span className="ml-auto pl-2 text-[9px] text-secondary">{group.nodes.length} 个节点</span>
+              </button>
+              {group.subscription && <>
+                <Toggle value={group.subscription.enabled} onChange={async enabled => setSnapshot(await window.electron.invoke<Snapshot>('proxy:updateSubscription', { id: group.id, patch: { enabled } }))} />
+                <select title="自动更新频率" value={group.subscription.updateHours} onChange={async event => setSnapshot(await window.electron.invoke<Snapshot>('proxy:updateSubscription', { id: group.id, patch: { updateHours: Number(event.target.value) } }))} className="rounded-md border-0 bg-primaryDark px-2 py-1.5 text-[8px] text-secondary outline-none"><option value={0}>手动更新</option><option value={6}>每6小时</option><option value={12}>每12小时</option><option value={24}>每天</option><option value={48}>每2天</option></select>
+                <button disabled={busy === `refresh-${group.id}`} title="更新订阅" onClick={async () => { const value = await run(`refresh-${group.id}`, () => window.electron.invoke<Snapshot>('proxy:refreshSubscription', group.id), '订阅已更新'); if (value) setSnapshot(value) }} className="rounded p-1.5 text-secondary hover:bg-white/5 hover:text-accent disabled:opacity-40"><RefreshCw size={12} className={busy === `refresh-${group.id}` ? 'animate-spin' : ''} /></button>
+                <button title="删除订阅" onClick={async () => { if (confirm(`删除订阅“${group.name}”及其节点？`)) setSnapshot(await window.electron.invoke<Snapshot>('proxy:removeSubscription', group.id)) }} className="rounded p-1.5 text-secondary hover:bg-red-500/10 hover:text-red-400"><Trash2 size={12} /></button>
+              </>}
+            </div>
+            {group.subscription?.error && <p className="mx-2 mt-2 text-[9px] text-red-400">{group.subscription.error}</p>}
+            {!collapsed && <>
+              {group.subscription?.userInfo && <div className="mx-2 mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[8px] text-secondary"><span>已用 {bytes((group.subscription.userInfo.upload || 0) + (group.subscription.userInfo.download || 0))}</span><span>总量 {bytes(group.subscription.userInfo.total)}</span>{group.subscription.userInfo.expire ? <span>到期 {new Date(group.subscription.userInfo.expire * 1000).toLocaleDateString()}</span> : null}</div>}
+              {group.nodes.length ? <div className="mt-2 grid grid-cols-1 gap-3 xl:grid-cols-2">{group.nodes.map(renderNodeCard)}</div> : <p className="px-2 py-5 text-center text-[9px] text-secondary">此订阅暂无节点，可尝试更新</p>}
+            </>}
           </section>
         })}
       </div>}
 
-      {tab === 'subscriptions' && <div className="space-y-5">
-        <section className="rounded-xl border border-dividerLight bg-primary/40 p-4"><h2 className="text-[12px] font-semibold text-secondaryDark">添加订阅</h2><p className="mt-1 text-[9px] text-secondary">支持 v2rayN Base64订阅、Hysteria2 URI列表、Clash YAML和sing-box JSON。凭据加密存储。</p><div className="mt-3 flex gap-2"><Input value={subName} onChange={event => setSubName(event.target.value)} placeholder="订阅名称（可选）" className="w-40" /><Input value={subUrl} onChange={event => setSubUrl(event.target.value)} placeholder="https://…" className="flex-1 font-mono" /><button disabled={!subUrl.trim() || busy === 'add-sub'} onClick={async () => { const value = await run('add-sub', () => window.electron.invoke<Snapshot>('proxy:addSubscription', { name: subName, url: subUrl }), '订阅导入成功'); if (value) { setSnapshot(value); setSubUrl(''); setSubName('') } }} className="rounded-lg bg-accent px-4 text-[10px] text-white disabled:opacity-30"><Plus size={12} className="mr-1 inline" />导入</button></div></section>
-        <section className="rounded-xl border border-dividerLight bg-primary/40 p-4"><h2 className="text-[12px] font-semibold text-secondaryDark">手动导入 URI</h2><textarea value={manual} onChange={event => setManual(event.target.value)} placeholder="粘贴 hysteria2://…，可一行一个" className="mt-3 h-20 w-full resize-none rounded-lg border border-dividerLight bg-primary p-3 font-mono text-[10px] outline-none focus:border-accent" /><button disabled={!manual.trim()} onClick={async () => { const value = await run('manual', () => window.electron.invoke<Snapshot>('proxy:addManual', manual), '节点导入成功'); if (value) { setSnapshot(value); setManual('') } }} className="mt-2 rounded-lg bg-white/5 px-3 py-1.5 text-[10px] text-accent disabled:opacity-30">导入 URI</button></section>
-        <div><div className="mb-2 flex items-center"><h2 className="text-[11px] font-semibold text-secondaryDark">订阅分组</h2><span className="ml-2 text-[9px] text-secondary">每个订阅独立管理自己的节点</span><span className="ml-auto text-[9px] text-secondary">{snapshot.subscriptions.length} 组</span></div><div className="grid grid-cols-1 gap-3 xl:grid-cols-2">{snapshot.subscriptions.map(subscription => <div key={subscription.id} className="rounded-xl bg-primary/50 p-4"><div className="flex items-start gap-3"><Toggle value={subscription.enabled} onChange={async enabled => setSnapshot(await window.electron.invoke<Snapshot>('proxy:updateSubscription', { id: subscription.id, patch: { enabled } }))} /><div className="min-w-0 flex-1"><p className="text-[11px] font-semibold text-secondaryDark">{subscription.name}</p><p className="mt-1 truncate font-mono text-[9px] text-secondary">{subscription.urlMasked}</p><span className="mt-2 inline-flex rounded bg-accent/10 px-2 py-0.5 text-[8px] text-accent">{subscription.nodeIds.length} 个节点</span></div><select value={subscription.updateHours} onChange={async event => setSnapshot(await window.electron.invoke<Snapshot>('proxy:updateSubscription', { id: subscription.id, patch: { updateHours: Number(event.target.value) } }))} className="rounded-lg border-0 bg-primaryDark px-2 py-1.5 text-[9px] text-secondary outline-none"><option value={0}>手动更新</option><option value={6}>每6小时</option><option value={12}>每12小时</option><option value={24}>每天</option><option value={48}>每2天</option></select><button onClick={async () => { const value = await run(`refresh-${subscription.id}`, () => window.electron.invoke<Snapshot>('proxy:refreshSubscription', subscription.id), '订阅已更新'); if (value) setSnapshot(value) }} className="rounded p-1.5 text-secondary hover:bg-white/5 hover:text-accent"><RefreshCw size={13} /></button><button onClick={async () => { if (confirm(`删除订阅“${subscription.name}”及其节点？`)) setSnapshot(await window.electron.invoke<Snapshot>('proxy:removeSubscription', subscription.id)) }} className="rounded p-1.5 text-secondary hover:bg-red-500/10 hover:text-red-400"><Trash2 size={13} /></button></div>{subscription.userInfo && <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-[9px] text-secondary"><span>已用 {bytes((subscription.userInfo.upload || 0) + (subscription.userInfo.download || 0))}</span><span>总量 {bytes(subscription.userInfo.total)}</span>{subscription.userInfo.expire ? <span>到期 {new Date(subscription.userInfo.expire * 1000).toLocaleDateString()}</span> : null}</div>}{subscription.error && <p className="mt-2 text-[9px] text-red-400">{subscription.error}</p>}</div>)}</div></div>
+      {tab === 'rules' && <div className="space-y-3">
+        {snapshot.settings.takeover !== 'tun' && <div className="flex items-center rounded-xl border border-amber-500/20 bg-amber-500/[0.06] px-4 py-3"><Shield size={14} className="mr-3 text-amber-400" /><div><p className="text-[10px] font-semibold text-amber-300">应用分流需要 TUN 模式</p><p className="mt-0.5 text-[8px] text-secondary">“仅本地代理”和“系统代理”无法按程序识别流量。</p></div><button disabled={busy === 'settings'} onClick={() => void patchSettings({ takeover: 'tun' })} className="ml-auto rounded-lg bg-amber-500/15 px-3 py-2 text-[9px] text-amber-300 disabled:opacity-40">切换到 TUN</button></div>}
+        {snapshot.state.running && <div className="rounded-xl border border-blue-500/20 bg-blue-500/[0.06] px-4 py-2.5 text-[9px] text-blue-300">请先关闭代理再修改应用分流，重新开启后规则生效。</div>}
+        <section className="overflow-hidden rounded-xl border border-dividerLight bg-primary/40">
+          <div className="flex items-center gap-3 border-b border-dividerLight p-4">
+            <div><h2 className="text-[12px] font-semibold text-secondaryDark">运行中的软件</h2><p className="mt-1 text-[8px] text-secondary">多选软件后，直接设置为走代理或直连。</p></div>
+            <span className="ml-auto text-[8px] text-secondary">{programs.length} 个运行中 · {configuredPrograms.size} 个已配置</span>
+            <label className="flex w-56 items-center rounded-lg border border-dividerLight bg-primary px-3 focus-within:border-accent"><Search size={12} className="mr-2 text-secondary" /><input value={programQuery} onChange={event => setProgramQuery(event.target.value)} placeholder="搜索软件" className="min-w-0 flex-1 bg-transparent py-2 text-[9px] text-secondaryDark outline-none placeholder:text-secondary" /></label>
+            <button disabled={programsBusy} title="刷新运行软件" onClick={() => void loadRunningApplications()} className="rounded-lg bg-white/5 p-2 text-secondary hover:text-accent disabled:opacity-40"><RefreshCw size={13} className={programsBusy ? 'animate-spin' : ''} /></button>
+          </div>
+          <div className="flex items-center gap-2 border-b border-dividerLight bg-primary/30 px-4 py-3">
+            <span className="mr-2 text-[9px] text-secondary">已选 {selectedPrograms.size} 个</span>
+            <button onClick={() => setSelectedPrograms(new Set(filteredPrograms.map(application => application.path)))} className="rounded-lg px-2.5 py-1.5 text-[8px] text-secondary hover:bg-white/5">全选当前列表</button>
+            {selectedPrograms.size > 0 && <button onClick={() => setSelectedPrograms(new Set())} className="rounded-lg px-2.5 py-1.5 text-[8px] text-secondary hover:bg-white/5">取消选择</button>}
+            <div className="ml-auto flex gap-2">
+              <button disabled={!selectedPrograms.size || snapshot.state.running || busy === 'rules'} onClick={() => void updateProgramActions([...selectedPrograms], null)} className="rounded-lg bg-white/5 px-3 py-2 text-[9px] text-secondary hover:bg-white/10 disabled:opacity-30">跟随默认</button>
+              <button disabled={!selectedPrograms.size || snapshot.state.running || busy === 'rules'} onClick={() => void updateProgramActions([...selectedPrograms], 'direct')} className="rounded-lg bg-blue-500/10 px-3 py-2 text-[9px] text-blue-300 hover:bg-blue-500/15 disabled:opacity-30">设为直连</button>
+              <button disabled={!selectedPrograms.size || snapshot.state.running || busy === 'rules'} onClick={() => void updateProgramActions([...selectedPrograms], 'proxy')} className="rounded-lg bg-accent px-3 py-2 text-[9px] font-semibold text-white hover:bg-accentLight disabled:opacity-30">设为走代理</button>
+            </div>
+          </div>
+          <div className="p-3">
+            {programsBusy && !programs.length ? <div className="p-12 text-center text-[10px] text-secondary"><RefreshCw size={18} className="mx-auto mb-2 animate-spin opacity-60" />正在读取运行软件…</div> : <div className="grid grid-cols-2 gap-2 xl:grid-cols-3">{filteredPrograms.map(application => {
+              const selected = selectedPrograms.has(application.path)
+              const action = configuredPrograms.get(application.path.toLocaleLowerCase())?.action
+              return <button key={application.path} onClick={() => toggleProgram(application.path)} className={`flex min-w-0 items-center rounded-xl border p-3 text-left transition-colors ${selected ? 'border-accent/50 bg-accent/[0.08]' : 'border-dividerLight bg-primary/50 hover:border-dividerDark hover:bg-primary'}`}>
+                <span className="relative flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded-xl bg-white/5">{application.icon ? <img src={application.icon} alt="" className="h-8 w-8 object-contain" /> : <AppWindow size={17} className="text-secondary" />}{selected && <span className="absolute inset-0 flex items-center justify-center bg-accent/80 text-white"><Check size={15} /></span>}</span>
+                <span className="ml-3 min-w-0 flex-1"><span className="block truncate text-[10px] font-semibold text-secondaryDark">{application.displayName}</span><span className="mt-0.5 block truncate font-mono text-[8px] text-secondary">{application.name}</span>{application.title && <span className="mt-0.5 block truncate text-[8px] text-secondary/70">{application.title}</span>}</span>
+                <span className={`ml-2 flex-shrink-0 rounded px-2 py-1 text-[8px] ${action === 'proxy' ? 'bg-accent/15 text-accent' : action === 'direct' ? 'bg-blue-500/15 text-blue-300' : 'bg-white/5 text-secondary'}`}>{action === 'proxy' ? '代理' : action === 'direct' ? '直连' : '默认'}</span>
+              </button>
+            })}</div>}
+            {!programsBusy && !filteredPrograms.length && <div className="p-12 text-center text-[10px] text-secondary"><AppWindow size={20} className="mx-auto mb-2 opacity-40" />没有匹配的运行软件</div>}
+          </div>
+        </section>
+        {offlineConfiguredPrograms.length > 0 && <section className="rounded-xl border border-dividerLight bg-primary/30 p-3"><h3 className="px-2 pb-2 text-[9px] font-semibold text-secondaryDark">已配置但当前未运行</h3><div className="space-y-1">{offlineConfiguredPrograms.map(application => <div key={application.path} className="flex items-center rounded-lg px-3 py-2 hover:bg-white/[0.03]"><AppWindow size={13} className="mr-3 text-secondary" /><span className="min-w-0 flex-1 truncate font-mono text-[8px] text-secondary">{application.path}</span><span className={`mr-2 rounded px-2 py-0.5 text-[8px] ${application.action === 'proxy' ? 'bg-accent/10 text-accent' : 'bg-blue-500/10 text-blue-300'}`}>{application.action === 'proxy' ? '代理' : '直连'}</span><button disabled={snapshot.state.running || busy === 'rules'} onClick={() => void updateProgramActions([application.path], null)} className="rounded p-1.5 text-secondary hover:bg-red-500/10 hover:text-red-400 disabled:opacity-30"><Trash2 size={11} /></button></div>)}</div></section>}
       </div>}
-
-      {tab === 'rules' && <div className="space-y-4"><section className="rounded-xl border border-dividerLight bg-primary/40 p-4"><div className="flex items-center"><div><h2 className="text-[12px] font-semibold text-secondaryDark">内置常用规则集</h2><p className="mt-1 text-[9px] text-secondary">随核心自动下载并每24小时更新，可与顶部路由模式组合使用。</p></div><span className="ml-auto text-[9px] text-secondary">已启用 {snapshot.settings.builtinRuleSets.length} 项</span></div><div className="mt-3 grid grid-cols-2 gap-2 xl:grid-cols-3">{builtinRuleSets.map(item => { const enabled = snapshot.settings.builtinRuleSets.includes(item.id); return <button key={item.id} disabled={snapshot.state.running} onClick={() => void patchSettings({ builtinRuleSets: enabled ? snapshot.settings.builtinRuleSets.filter(id => id !== item.id) : [...snapshot.settings.builtinRuleSets, item.id] })} className={`flex items-center rounded-lg border px-3 py-2.5 text-left ${enabled ? 'border-accent/40 bg-accent/[0.06]' : 'border-dividerLight bg-primary hover:border-dividerDark'} disabled:opacity-50`}><span className={`mr-3 flex h-5 w-5 items-center justify-center rounded ${enabled ? 'bg-accent text-white' : 'bg-white/5 text-transparent'}`}><Check size={11} /></span><span className="min-w-0 flex-1"><span className="block text-[10px] font-semibold text-secondaryDark">{item.name}</span><span className="block truncate text-[8px] text-secondary">{item.description}</span></span><span className={`ml-2 text-[8px] ${item.action === '拒绝' ? 'text-red-400' : 'text-accent'}`}>{item.action}</span></button> })}</div></section><div className="rounded-xl border border-dividerLight bg-primary/40 p-4"><div className="flex gap-2"><select value={ruleType} onChange={event => setRuleType(event.target.value as RuleType)} className="rounded-lg border border-dividerLight bg-primary px-3 text-[10px] text-secondary outline-none">{Object.entries(ruleLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><Input value={ruleValue} onChange={event => setRuleValue(event.target.value)} placeholder={ruleType === 'process_path' ? '选择 EXE 或输入完整路径' : ruleType === 'rule_set' ? 'https://…/rules.srs 或 source JSON' : '多个值用逗号分隔'} className="flex-1" />{ruleType === 'process_path' && <button onClick={async () => { const file = await window.electron.invoke<string | null>('proxy:pickExecutable'); if (file) setRuleValue(file) }} className="rounded-lg bg-white/5 px-3 text-[10px] text-secondary"><FolderOpen size={12} /></button>}<select value={ruleAction} onChange={event => setRuleAction(event.target.value as RuleAction)} className="rounded-lg border border-dividerLight bg-primary px-3 text-[10px] text-secondary outline-none"><option value="proxy">走代理</option><option value="direct">直连</option><option value="block">拒绝</option></select><button onClick={() => { const values = ruleValue.split(/[,\n]/).map(value => value.trim()).filter(Boolean); if (!values.length) return; const rule: Rule = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: `${ruleLabels[ruleType]}：${values[0]}`, enabled: true, type: ruleType, values, action: ruleAction }; void saveRules([...snapshot.rules, rule]); setRuleValue('') }} className="rounded-lg bg-accent px-3 text-[10px] text-white"><Plus size={12} /></button></div><p className="mt-2 text-[9px] text-secondary">规则从上到下匹配；按应用分流在 TUN 模式下最可靠。私有网络直连属于受保护的系统规则。</p></div><div className="space-y-2">{snapshot.rules.map((rule, index) => <div key={rule.id} className="flex items-center rounded-xl border border-dividerLight bg-primary/40 px-4 py-3"><Toggle disabled={snapshot.state.running} value={rule.enabled} onChange={enabled => void saveRules(snapshot.rules.map(value => value.id === rule.id ? { ...value, enabled } : value))} /><div className="ml-3 min-w-0 flex-1"><p className="truncate text-[11px] text-secondaryDark">{rule.name}</p><p className="mt-1 truncate font-mono text-[9px] text-secondary">{rule.values.join(', ')}</p></div><span className={`mr-3 rounded px-2 py-0.5 text-[9px] ${rule.action === 'proxy' ? 'bg-accent/10 text-accent' : rule.action === 'block' ? 'bg-red-500/10 text-red-400' : 'bg-blue-500/10 text-blue-400'}`}>{actionLabels[rule.action]}</span><button disabled={index === 0 || snapshot.state.running} onClick={() => moveRule(index, -1)} className="p-1 text-secondary disabled:opacity-20"><ArrowUp size={12} /></button><button disabled={index === snapshot.rules.length - 1 || snapshot.state.running} onClick={() => moveRule(index, 1)} className="p-1 text-secondary disabled:opacity-20"><ArrowDown size={12} /></button><button disabled={snapshot.state.running} onClick={() => void saveRules(snapshot.rules.filter(value => value.id !== rule.id))} className="ml-1 p-1 text-secondary hover:text-red-400 disabled:opacity-20"><Trash2 size={12} /></button></div>)}</div></div>}
 
       {tab === 'connections' && <div><div className="mb-3 flex gap-3 text-[10px] text-secondary"><span>{connections.length} 条连接</span><span>↑ {bytes(connectionTotals.up)}</span><span>↓ {bytes(connectionTotals.down)}</span></div><div className="overflow-hidden rounded-xl border border-dividerLight"><table className="w-full text-left text-[9px]"><thead className="bg-primary text-secondary"><tr><th className="px-3 py-2">应用</th><th>目标</th><th>网络</th><th>链路</th><th>流量</th></tr></thead><tbody>{connections.map((connection, index) => <tr key={connection.id || index} className="border-t border-dividerLight text-secondary"><td className="max-w-44 truncate px-3 py-2 text-secondaryDark">{connection.metadata?.process || connection.metadata?.processPath || '—'}</td><td className="max-w-64 truncate">{connection.metadata?.host || connection.metadata?.destinationIP}:{connection.metadata?.destinationPort}</td><td>{connection.metadata?.network || connection.metadata?.type}</td><td>{connection.chains?.join(' → ') || '—'}</td><td>↑{bytes(connection.upload)} ↓{bytes(connection.download)}</td></tr>)}</tbody></table>{!connections.length && <p className="p-10 text-center text-secondary">{snapshot.state.running ? '暂无活动连接' : '代理未运行'}</p>}</div></div>}
 
@@ -165,5 +262,27 @@ export default function ProxyPage() {
 
       {tab === 'settings' && <div className="mx-auto max-w-3xl space-y-3"><div className="rounded-xl border border-dividerLight bg-primary/40 p-4"><h2 className="mb-3 text-[11px] font-semibold text-secondaryDark">运行设置</h2>{[['混合代理端口', 'mixedPort'], ['控制 API 端口', 'apiPort']].map(([label, key]) => <div key={key} className="flex items-center justify-between border-b border-dividerLight py-3"><span className="text-[10px] text-secondary">{label}</span><Input disabled={snapshot.state.running} type="number" value={snapshot.settings[key as 'mixedPort' | 'apiPort']} onChange={event => setSnapshot(value => value ? { ...value, settings: { ...value.settings, [key]: Number(event.target.value) } } : value)} onBlur={() => void patchSettings({ [key]: snapshot.settings[key as 'mixedPort' | 'apiPort'] })} className="w-24 text-center" /></div>)}<div className="flex items-center justify-between border-b border-dividerLight py-3"><div><p className="text-[10px] text-secondaryDark">严格路由与 DNS 防泄漏</p><p className="text-[9px] text-secondary">可能与部分虚拟机软件冲突</p></div><Toggle disabled={snapshot.state.running} value={snapshot.settings.strictRoute} onChange={value => void patchSettings({ strictRoute: value })} /></div><div className="flex items-center justify-between py-3"><div><p className="text-[10px] text-secondaryDark">自动恢复上次运行状态</p><p className="text-[9px] text-secondary">开机后等待网络并启动代理</p></div><Toggle disabled={snapshot.state.running} value={snapshot.settings.autoStart} onChange={value => void patchSettings({ autoStart: value })} /></div></div><div className="rounded-xl border border-dividerLight bg-primary/40 p-4"><h2 className="text-[11px] font-semibold text-secondaryDark">数据与核心</h2><p className="mt-2 break-all font-mono text-[9px] text-secondary">{snapshot.dataDir}</p><div className="mt-3 flex gap-2"><button onClick={() => window.electron.invoke('proxy:openDir')} className="flex items-center gap-1 rounded-lg bg-white/5 px-3 py-2 text-[9px] text-secondary"><FolderOpen size={11} />打开目录</button><button disabled={snapshot.state.running} onClick={async () => { const value = await run('core', () => window.electron.invoke<Snapshot>('proxy:downloadCore'), '核心已更新'); if (value) setSnapshot(value) }} className="flex items-center gap-1 rounded-lg bg-white/5 px-3 py-2 text-[9px] text-secondary disabled:opacity-30"><RefreshCw size={11} />重新安装核心</button><span className="ml-auto self-center text-[9px] text-secondary">{snapshot.state.coreVersion || (snapshot.state.coreInstalled ? 'sing-box 已安装' : '未安装')}</span></div></div></div>}
     </main>
+
+    {importOpen && <div onMouseDown={() => setImportOpen(false)} className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-6 backdrop-blur-sm">
+      <div onMouseDown={event => event.stopPropagation()} className="w-full max-w-lg overflow-hidden rounded-2xl border border-dividerDark bg-popover shadow-2xl">
+        <div className="flex items-center border-b border-dividerLight px-5 py-4"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent/10 text-accent"><Plus size={16} /></div><div className="ml-3"><h2 className="text-[12px] font-semibold text-secondaryDark">导入代理</h2><p className="mt-0.5 text-[9px] text-secondary">添加订阅链接或节点 URI</p></div><button onClick={() => setImportOpen(false)} className="ml-auto rounded-lg p-1.5 text-secondary hover:bg-white/5 hover:text-secondaryDark"><X size={14} /></button></div>
+        <div className="p-5">
+          <div className="mb-4 grid grid-cols-2 rounded-lg bg-primary p-1">
+            <button onClick={() => setImportKind('subscription')} className={`flex items-center justify-center gap-2 rounded-md py-2 text-[10px] ${importKind === 'subscription' ? 'bg-accent/15 text-accent' : 'text-secondary hover:text-secondaryDark'}`}><Link2 size={12} />订阅链接</button>
+            <button onClick={() => setImportKind('uri')} className={`flex items-center justify-center gap-2 rounded-md py-2 text-[10px] ${importKind === 'uri' ? 'bg-accent/15 text-accent' : 'text-secondary hover:text-secondaryDark'}`}><Server size={12} />节点 URI</button>
+          </div>
+          {importKind === 'subscription' ? <div className="space-y-3">
+            <Input autoFocus value={subName} onChange={event => setSubName(event.target.value)} placeholder="订阅名称（可选）" className="w-full" />
+            <Input value={subUrl} onChange={event => setSubUrl(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && subUrl.trim()) void submitImport() }} placeholder="https://…" className="w-full font-mono" />
+            <p className="text-[8px] leading-4 text-secondary">支持 v2rayN Base64、Hysteria2 / VLESS Reality URI、Clash YAML 和 sing-box JSON，订阅凭据会加密存储。</p>
+          </div> : <div>
+            <textarea autoFocus value={manual} onChange={event => setManual(event.target.value)} placeholder="粘贴 hysteria2://… 或 vless://…，可一行一个" className="h-28 w-full resize-none rounded-lg border border-dividerLight bg-primary p-3 font-mono text-[10px] outline-none focus:border-accent" />
+            <p className="mt-2 text-[8px] text-secondary">可以一次粘贴多个节点 URI，每行一个。</p>
+          </div>}
+          <div className="mt-5 flex justify-end gap-2"><button onClick={() => setImportOpen(false)} className="rounded-lg px-4 py-2 text-[10px] text-secondary hover:bg-white/5">取消</button><button disabled={(importKind === 'subscription' ? !subUrl.trim() : !manual.trim()) || busy === 'add-sub' || busy === 'manual'} onClick={() => void submitImport()} className="rounded-lg bg-accent px-4 py-2 text-[10px] font-semibold text-white hover:bg-accentLight disabled:opacity-30">{busy === 'add-sub' || busy === 'manual' ? '导入中…' : '导入'}</button></div>
+        </div>
+      </div>
+    </div>}
+
   </div>
 }
