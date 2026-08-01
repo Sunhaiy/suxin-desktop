@@ -12,25 +12,72 @@ function number(value: unknown): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
 }
 
+function query(url: URL, ...names: string[]): string | undefined {
+  for (const name of names) {
+    if (url.searchParams.has(name)) return url.searchParams.get(name) ?? ''
+  }
+  return undefined
+}
+
+function decoded(value: string): string {
+  try { return decodeURIComponent(value) } catch { return value }
+}
+
+function validUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+}
+
+function realityFingerprint(value: unknown): string {
+  const fingerprint = String(value ?? '').trim().toLowerCase()
+  return ['chrome', 'firefox', 'edge', 'safari', '360', 'qq', 'ios', 'android', 'random', 'randomized'].includes(fingerprint)
+    ? fingerprint : 'chrome'
+}
+
 function nodeFromUri(raw: string, source: string): ProxyNode | null {
   try {
     const normalized = raw.trim().replace(/^hy2:/i, 'hysteria2:')
     const url = new URL(normalized)
-    if (url.protocol !== 'hysteria2:') return null
-    const auth = decodeURIComponent(url.password ? `${url.username}:${url.password}` : url.username)
     const server = url.hostname.replace(/^\[|\]$/g, '')
     const serverPort = Number(url.port || 443)
-    if (!auth || !server || !serverPort) return null
-    const name = decodeURIComponent(url.hash.slice(1)) || `${server}:${serverPort}`
-    const obfsPassword = url.searchParams.get('obfs-password') || url.searchParams.get('obfsPassword')
-    const key = stableId('hysteria2', server, serverPort, auth, url.searchParams.get('sni') || '')
+    const name = decoded(url.hash.slice(1)) || `${server}:${serverPort}`
+    if (!server || !serverPort) return null
+
+    if (url.protocol === 'hysteria2:') {
+      const auth = decoded(url.password ? `${url.username}:${url.password}` : url.username)
+      if (!auth) return null
+      const obfsPassword = query(url, 'obfs-password', 'obfsPassword')
+      return {
+        id: stableId('hysteria2', server, serverPort, auth, query(url, 'sni') || ''),
+        name, type: 'hysteria2', server, serverPort, password: auth,
+        sni: query(url, 'sni') || undefined,
+        insecure: bool(query(url, 'insecure')),
+        obfs: obfsPassword ? { type: 'salamander', password: obfsPassword } : undefined,
+        upMbps: number(query(url, 'upmbps', 'up')),
+        downMbps: number(query(url, 'downmbps', 'down')),
+        source,
+      }
+    }
+
+    if (url.protocol !== 'vless:') return null
+    const uuid = decoded(url.username).trim()
+    const publicKey = query(url, 'pbk', 'publicKey', 'public-key', 'public_key')?.trim() || ''
+    const security = query(url, 'security')?.toLowerCase()
+    const network = (query(url, 'type', 'network') || 'tcp').toLowerCase()
+    const encryption = (query(url, 'encryption') || 'none').toLowerCase()
+    const flowValue = query(url, 'flow')?.toLowerCase()
+    const shortId = query(url, 'sid', 'shortId', 'short-id', 'short_id') ?? ''
+    if (!validUuid(uuid) || !publicKey || (security && security !== 'reality')) return null
+    if (!['tcp', 'raw'].includes(network) || encryption !== 'none') return null
+    if (flowValue && flowValue !== 'xtls-rprx-vision') return null
+    if (!/^[0-9a-f]{0,16}$/i.test(shortId)) return null
+    const sni = query(url, 'sni', 'serverName', 'servername')?.trim() || server
     return {
-      id: key, name, type: 'hysteria2', server, serverPort, password: auth,
-      sni: url.searchParams.get('sni') || undefined,
-      insecure: bool(url.searchParams.get('insecure')),
-      obfs: obfsPassword ? { type: 'salamander', password: obfsPassword } : undefined,
-      upMbps: number(url.searchParams.get('upmbps') || url.searchParams.get('up')),
-      downMbps: number(url.searchParams.get('downmbps') || url.searchParams.get('down')),
+      id: stableId('vless-reality', server, serverPort, uuid, publicKey, shortId, sni),
+      name, type: 'vless', server, serverPort, uuid,
+      flow: flowValue === 'xtls-rprx-vision' ? 'xtls-rprx-vision' : undefined,
+      publicKey, shortId, sni,
+      fingerprint: realityFingerprint(query(url, 'fp', 'fingerprint')),
+      insecure: bool(query(url, 'insecure', 'allowInsecure')),
       source,
     }
   } catch { return null }
@@ -38,21 +85,50 @@ function nodeFromUri(raw: string, source: string): ProxyNode | null {
 
 function nodeFromObject(value: Record<string, unknown>, source: string): ProxyNode | null {
   const type = String(value.type ?? '').toLowerCase().replace(/-/g, '')
-  if (type !== 'hysteria2' && type !== 'hy2') return null
   const server = String(value.server ?? '')
   const serverPort = Number(value.server_port ?? value.port ?? 443)
-  const password = String(value.password ?? value.auth ?? '')
-  if (!server || !serverPort || !password) return null
+  if (!server || !serverPort) return null
   const tls = value.tls && typeof value.tls === 'object' ? value.tls as Record<string, unknown> : {}
-  const obfsRaw = value.obfs && typeof value.obfs === 'object' ? value.obfs as Record<string, unknown> : {}
-  const obfsPassword = String(value['obfs-password'] ?? obfsRaw.password ?? '')
+  const name = String(value.name ?? value.tag ?? `${server}:${serverPort}`)
+
+  if (type === 'hysteria2' || type === 'hy2') {
+    const password = String(value.password ?? value.auth ?? '')
+    if (!password) return null
+    const obfsRaw = value.obfs && typeof value.obfs === 'object' ? value.obfs as Record<string, unknown> : {}
+    const obfsPassword = String(value['obfs-password'] ?? obfsRaw.password ?? '')
+    return {
+      id: stableId('hysteria2', server, serverPort, password, value.sni ?? tls.server_name ?? ''),
+      name, type: 'hysteria2', server, serverPort, password,
+      sni: String(value.sni ?? tls.server_name ?? '') || undefined,
+      insecure: bool(value['skip-cert-verify'] ?? tls.insecure),
+      obfs: obfsPassword ? { type: 'salamander', password: obfsPassword } : undefined,
+      upMbps: number(value.up_mbps ?? value.up), downMbps: number(value.down_mbps ?? value.down), source,
+    }
+  }
+
+  if (type !== 'vless') return null
+  const realityOptions = value['reality-opts'] && typeof value['reality-opts'] === 'object'
+    ? value['reality-opts'] as Record<string, unknown>
+    : value.reality && typeof value.reality === 'object' ? value.reality as Record<string, unknown>
+      : tls.reality && typeof tls.reality === 'object' ? tls.reality as Record<string, unknown> : {}
+  const utls = tls.utls && typeof tls.utls === 'object' ? tls.utls as Record<string, unknown> : {}
+  const transport = value.transport && typeof value.transport === 'object' ? value.transport as Record<string, unknown> : {}
+  const uuid = String(value.uuid ?? value.id ?? '').trim()
+  const publicKey = String(realityOptions['public-key'] ?? realityOptions.public_key ?? realityOptions.publicKey ?? value.pbk ?? '').trim()
+  const shortId = String(realityOptions['short-id'] ?? realityOptions.short_id ?? realityOptions.shortId ?? value.sid ?? '')
+  const network = String(value.network ?? transport.type ?? 'tcp').toLowerCase()
+  const flowValue = String(value.flow ?? '').toLowerCase()
+  if (!validUuid(uuid) || !publicKey || !['tcp', 'raw'].includes(network)) return null
+  if (flowValue && flowValue !== 'xtls-rprx-vision') return null
+  if (!/^[0-9a-f]{0,16}$/i.test(shortId)) return null
+  const sni = String(value.servername ?? value['server-name'] ?? value.sni ?? tls.server_name ?? server)
   return {
-    id: stableId('hysteria2', server, serverPort, password, value.sni ?? tls.server_name ?? ''),
-    name: String(value.name ?? value.tag ?? `${server}:${serverPort}`), type: 'hysteria2', server, serverPort, password,
-    sni: String(value.sni ?? tls.server_name ?? '') || undefined,
-    insecure: bool(value['skip-cert-verify'] ?? tls.insecure),
-    obfs: obfsPassword ? { type: 'salamander', password: obfsPassword } : undefined,
-    upMbps: number(value.up_mbps ?? value.up), downMbps: number(value.down_mbps ?? value.down), source,
+    id: stableId('vless-reality', server, serverPort, uuid, publicKey, shortId, sni),
+    name, type: 'vless', server, serverPort, uuid,
+    flow: flowValue === 'xtls-rprx-vision' ? 'xtls-rprx-vision' : undefined,
+    publicKey, shortId, sni,
+    fingerprint: realityFingerprint(value['client-fingerprint'] ?? value.fingerprint ?? utls.fingerprint),
+    insecure: bool(value['skip-cert-verify'] ?? tls.insecure), source,
   }
 }
 
@@ -61,7 +137,7 @@ function maybeDecodeBase64(value: string): string {
   if (!/^[A-Za-z0-9+/_=-]+$/.test(compact) || compact.length < 16) return value
   try {
     const decoded = Buffer.from(compact.replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8')
-    return /hysteria2:|hy2:|proxies\s*:/i.test(decoded) ? decoded : value
+    return /hysteria2:|hy2:|vless:|proxies\s*:/i.test(decoded) ? decoded : value
   } catch { return value }
 }
 
@@ -111,7 +187,7 @@ export async function fetchSubscription(url: string): Promise<{ nodes: ProxyNode
     const content = await response.text()
     if (content.length > 5 * 1024 * 1024) throw new Error('订阅内容超过 5MB，已拒绝导入')
     const nodes = parseSubscription(content, url)
-    if (!nodes.length) throw new Error('订阅中没有识别到 Hysteria 2 节点')
+    if (!nodes.length) throw new Error('订阅中没有识别到受支持的 Hysteria 2 或 VLESS Reality 节点')
     return { nodes, userInfo: parseUserInfo(response.headers.get('subscription-userinfo')) }
   } finally { clearTimeout(timer) }
 }

@@ -16,9 +16,21 @@ const BUILTIN_RULE_SETS: Record<string, { tag: string; file: string; action: 'pr
 function outboundTag(id: string): string { return `node-${id}` }
 
 function nodeOutbound(node: ProxyNode) {
+  if (node.type === 'vless') {
+    if (!node.uuid || !node.publicKey) throw new Error(`VLESS Reality 节点配置不完整：${node.name}`)
+    return {
+      type: 'vless', tag: outboundTag(node.id), server: node.server, server_port: node.serverPort,
+      uuid: node.uuid, ...(node.flow ? { flow: node.flow } : {}), network: 'tcp',
+      tls: {
+        enabled: true, server_name: node.sni || node.server, insecure: Boolean(node.insecure),
+        utls: { enabled: true, fingerprint: node.fingerprint || 'chrome' },
+        reality: { enabled: true, public_key: node.publicKey, short_id: node.shortId ?? '' },
+      },
+    }
+  }
   return {
     type: 'hysteria2', tag: outboundTag(node.id), server: node.server, server_port: node.serverPort,
-    password: node.password, up_mbps: node.upMbps, down_mbps: node.downMbps,
+    password: node.password || '', up_mbps: node.upMbps, down_mbps: node.downMbps,
     ...(node.obfs ? { obfs: node.obfs } : {}),
     tls: { enabled: true, server_name: node.sni || node.server, insecure: Boolean(node.insecure) },
   }

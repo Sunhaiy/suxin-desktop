@@ -36,7 +36,7 @@ function elevatedHeartbeatPath(): string { return join(getProxyDir(), 'runtime',
 function elevatedErrorPath(): string { return join(getProxyDir(), 'runtime', 'tun-core.stderr.log') }
 function elevatedOutputPath(): string { return join(getProxyDir(), 'runtime', 'tun-core.stdout.log') }
 function pushLog(line: string): void {
-  const safe = line.replace(/hysteria2:\/\/[^\s]+/gi, 'hysteria2://••••')
+  const safe = line.replace(/(?:hysteria2|hy2|vless):\/\/[^\s]+/gi, match => `${match.split(':')[0]}://••••`)
   memoryLogs.push(safe)
   if (memoryLogs.length > 500) memoryLogs.splice(0, memoryLogs.length - 500)
   for (const window of BrowserWindow.getAllWindows()) window.webContents.send('proxy:log', safe)
@@ -49,7 +49,14 @@ function publicSnapshot(): ProxySnapshot {
   const settings = loadSettings(), vault = loadVault()
   return {
     settings,
-    nodes: vault.nodes.map(node => ({ ...node, password: '', obfs: node.obfs ? { ...node.obfs, password: '' } : undefined })),
+    nodes: vault.nodes.map(node => ({
+      ...node,
+      password: node.password !== undefined ? '' : undefined,
+      uuid: node.uuid !== undefined ? '' : undefined,
+      publicKey: node.publicKey !== undefined ? '' : undefined,
+      shortId: node.shortId !== undefined ? '' : undefined,
+      obfs: node.obfs ? { ...node.obfs, password: '' } : undefined,
+    })),
     subscriptions: vault.subscriptions.map(({ url, ...subscription }) => ({ ...subscription, urlMasked: maskSubscriptionUrl(url) })),
     rules: loadRules(), state: { ...state, coreInstalled: existsSync(corePath()) }, dataDir: getProxyDir(),
   }
@@ -176,7 +183,7 @@ export async function startProxy(): Promise<ProxySnapshot> {
   if (state.running || state.phase === 'starting') return publicSnapshot()
   const settings = loadSettings(), vault = loadVault()
   if (!existsSync(corePath())) throw new Error('尚未安装代理核心')
-  if (!vault.nodes.length) throw new Error('请先导入至少一个 Hysteria 2 节点')
+  if (!vault.nodes.length) throw new Error('请先导入至少一个受支持的代理节点')
   if (!settings.selectedNodeId || !vault.nodes.some(node => node.id === settings.selectedNodeId)) settings.selectedNodeId = vault.nodes[0].id
   setState({ phase: 'starting', running: false, message: settings.takeover === 'tun' ? '正在申请 TUN 权限…' : '正在启动代理核心…', takeover: settings.takeover })
   stopping = false
@@ -194,7 +201,7 @@ export async function startProxy(): Promise<ProxySnapshot> {
     if (!await waitForApi()) {
       const diagnostic = [elevatedErrorPath(), elevatedOutputPath(), logPath()].flatMap(file => {
         try { return readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).slice(-4) } catch { return [] }
-      }).join(' | ').replace(/hysteria2:\/\/[^\s|]+/gi, 'hysteria2://••••')
+      }).join(' | ').replace(/(?:hysteria2|hy2|vless):\/\/[^\s|]+/gi, match => `${match.split(':')[0]}://••••`)
       throw new Error(diagnostic ? `代理核心启动失败：${diagnostic}` : '代理核心启动超时，请查看日志')
     }
     setState({ message: '正在检测节点连通性…' })
@@ -386,7 +393,7 @@ export async function addSubscription(name: string, url: string): Promise<ProxyS
 
 export function addManual(value: string): ProxySnapshot {
   const nodes = parseManualImport(value)
-  if (!nodes.length) throw new Error('没有识别到 Hysteria 2 节点')
+  if (!nodes.length) throw new Error('没有识别到受支持的 Hysteria 2 或 VLESS Reality 节点')
   const vault = loadVault(), map = new Map(vault.nodes.map(node => [node.id, node]))
   for (const node of nodes) map.set(node.id, node)
   vault.nodes = [...map.values()]; saveVault(vault)
